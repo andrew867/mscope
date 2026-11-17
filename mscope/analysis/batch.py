@@ -12,9 +12,11 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_compl
 from datetime import datetime, timezone
 from pathlib import Path
 
-from mscope import SCHEMA_VERSION
+from mscope import EXPERIMENTAL_FORMULA_VERSION, SCHEMA_VERSION, __version__
 from mscope.analysis.aggregate import slim_report
 from mscope.analysis.file import analyze_file
+from mscope.dsp.chromaprint_stream import chromaprint_status
+from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM
 from mscope.models.config import AnalysisConfig
 from mscope.reports.json_writer import read_json, write_json
 
@@ -104,7 +106,7 @@ def run_batch(
                 "finished_at": (previous.get(relative) or {}).get("finished_at"),
             }
         )
-    status = _new_status(root, destination, summary_path, config_hash, jobs, previous)
+    status = _new_status(root, destination, summary_path, config, config_hash, jobs, previous)
     _write_status(status_path, status)
     results: list[dict] = []
     interrupted = False
@@ -166,7 +168,7 @@ def _analyze_job(job: dict, config: AnalysisConfig) -> dict:
             existing = read_json(report_path)
         except Exception:
             existing = None
-        if existing and existing.get("configuration_hash") == job["expected_hash"]:
+        if existing and _report_is_current(existing, job["expected_hash"]):
             slim = slim_report(existing)
             slim["report"] = str(report_path)
             slim["relative_path"] = relative
@@ -212,6 +214,14 @@ def _can_skip(entry: dict | None, audio: Path, config_hash: str, report_path: Pa
         return False
     if entry.get("configuration_hash") != config_hash:
         return False
+    if entry.get("analyzer_version") != __version__:
+        return False
+    if entry.get("formula_version") != EXPERIMENTAL_FORMULA_VERSION:
+        return False
+    if entry.get("schema_version") != SCHEMA_VERSION:
+        return False
+    if entry.get("fingerprint_algorithm") != FINGERPRINT_ALGORITHM or not entry.get("audio_fingerprint"):
+        return False
     if not report_path.is_file() or not audio.is_file():
         return False
     stat = audio.stat()
@@ -220,7 +230,31 @@ def _can_skip(entry: dict | None, audio: Path, config_hash: str, report_path: Pa
     return str(entry.get("mtime_ns")) == str(stat.st_mtime_ns)
 
 
-def _new_status(root, destination, summary_path, config_hash: str, jobs: list[dict], previous: dict) -> dict:
+def _report_is_current(report: dict, expected_hash: str) -> bool:
+    if report.get("configuration_hash") != expected_hash:
+        return False
+    analyzer = report.get("analyzer") or {}
+    if analyzer.get("version") != __version__:
+        return False
+    source = report.get("source") or {}
+    fingerprint = source.get("audio_fingerprint") or {}
+    if fingerprint.get("algorithm") != FINGERPRINT_ALGORITHM or not fingerprint.get("value"):
+        return False
+    accounting = source.get("sample_accounting") or {}
+    if accounting.get("dropped_frames") != 0 or accounting.get("mode") != "synchronous":
+        return False
+    return _recording_fingerprint_ok(source.get("recording_fingerprint") or {})
+
+
+def _recording_fingerprint_ok(block: dict) -> bool:
+    if not chromaprint_status()["available"]:
+        return True
+    if block.get("algorithm") != "chromaprint":
+        return False
+    return bool(block.get("fingerprint")) or bool(block.get("error"))
+
+
+def _new_status(root, destination, summary_path, config: AnalysisConfig, config_hash: str, jobs: list[dict], previous: dict) -> dict:
     now = _now()
     files = {}
     for job in jobs:
@@ -229,9 +263,12 @@ def _new_status(root, destination, summary_path, config_hash: str, jobs: list[di
             # Keep the finished entry from the first moment of this run. A crash
             # while the next new track is still being read must not forget it.
             entry = dict(previous.get(relative) or {})
+            audio = Path(job["audio"])
+            canonical = str(audio.resolve()) if audio.is_file() else job["audio"]
             entry["state"] = "ok"
             entry["skipped"] = True
-            entry["path"] = job["audio"]
+            entry["path"] = canonical
+            entry["canonical_path"] = canonical
             entry["report"] = job["report_path"]
             entry["configuration_hash"] = config_hash
             files[relative] = entry
@@ -245,9 +282,13 @@ def _new_status(root, destination, summary_path, config_hash: str, jobs: list[di
         "schema_version": SCHEMA_VERSION,
         "kind": "batch_status",
         "state": "running",
+        "analyzer_version": __version__,
+        "formula_version": EXPERIMENTAL_FORMULA_VERSION,
+        "fingerprint_algorithm": FINGERPRINT_ALGORITHM,
         "root": str(root),
         "report_dir": str(destination),
         "summary": None if summary_path is None else str(summary_path),
+        "configuration": config.to_dict(),
         "configuration_hash": config_hash,
         "started_at": now,
         "updated_at": now,
@@ -260,12 +301,21 @@ def _note(status: dict, result: dict) -> None:
     relative = result.get("relative_path") or ""
     audio = Path(result.get("path") or "")
     finished = result.get("finished_at") or _now()
+    canonical = str(audio.resolve()) if audio.is_file() else result.get("path")
     entry = {
         "state": "ok" if result.get("ok") else "failed",
-        "path": result.get("path"),
+        "path": canonical,
+        "canonical_path": canonical,
         "report": result.get("report"),
+        "analyzer_version": __version__,
+        "formula_version": EXPERIMENTAL_FORMULA_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "fingerprint_algorithm": result.get("fingerprint_algorithm") or FINGERPRINT_ALGORITHM,
         "configuration_hash": status.get("configuration_hash"),
         "sha256": result.get("sha256"),
+        "audio_fingerprint": result.get("audio_fingerprint"),
+        "recording_fingerprint": result.get("recording_fingerprint"),
+        "recording_fingerprint_error": result.get("recording_fingerprint_error"),
         "display": result.get("display"),
         "title": result.get("title"),
         "artist": result.get("artist"),
@@ -277,7 +327,7 @@ def _note(status: dict, result: dict) -> None:
         "finished_at": finished,
     }
     if audio.is_file():
-        stat = audio.stat()
+        stat = audio.resolve().stat()
         entry["size"] = stat.st_size
         entry["mtime_ns"] = str(stat.st_mtime_ns)
     status["files"][relative] = entry
@@ -288,9 +338,15 @@ def _note(status: dict, result: dict) -> None:
 def _counts(files: dict) -> dict:
     values = list(files.values())
     ok = [item for item in values if item.get("state") == "ok"]
+    fingerprinted = [item.get("audio_fingerprint") for item in ok if item.get("audio_fingerprint")]
+    unique = len(set(fingerprinted))
     return {
         "total": len(values),
+        "physical_files": len(values),
         "ok": len(ok),
+        "successfully_read": len(ok),
+        "unique_audio": unique + (len(ok) - len(fingerprinted)),
+        "exact_duplicates": len(fingerprinted) - unique,
         "failed": sum(1 for item in values if item.get("state") == "failed"),
         "pending": sum(1 for item in values if item.get("state") == "pending"),
         "skipped": sum(1 for item in ok if item.get("skipped")),
@@ -298,6 +354,7 @@ def _counts(files: dict) -> dict:
 
 
 def _write_status(path: Path, status: dict) -> None:
+    # write_json replaces path via path.tmp, so a crash keeps the previous file.
     write_json(path, status)
 
 

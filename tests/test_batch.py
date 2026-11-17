@@ -101,6 +101,34 @@ def test_dry_run_does_not_write_the_status_file(tmp_path):
     assert not (root / "mscope").exists()
 
 
+def test_an_older_formula_is_analyzed_again(tmp_path):
+    root = tmp_path / "Audio"
+    root.mkdir()
+    mono_bass(root / "song.wav", seconds=0.2)
+    config = _config()
+    first = run_batch(root, config, workers=1, recursive=False)
+    assert first["results"][0]["skipped"] is False
+    status_path = status_path_for(root)
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    entry = status["files"]["song.wav"]
+    assert entry["formula_version"] == "0.1.0"
+    assert entry["analyzer_version"] == "0.1.0"
+    assert entry["audio_fingerprint"]
+    assert entry["canonical_path"]
+    assert entry["size"]
+    assert entry["mtime_ns"]
+    assert entry["configuration_hash"] == config.hash()
+    assert entry["report"]
+    assert entry["error"] is None
+    assert status["configuration"]["fft_size"] == 2048
+    entry["formula_version"] = "0.0.0"
+    status_path.write_text(json.dumps(status), encoding="utf-8")
+    second = run_batch(root, config, workers=1, recursive=False)
+    assert second["results"][0]["skipped"] is False
+    rewritten = json.loads(status_path.read_text(encoding="utf-8"))
+    assert rewritten["files"]["song.wav"]["formula_version"] == "0.1.0"
+
+
 def test_stopping_on_a_new_track_does_not_forget_finished_ones(tmp_path, monkeypatch):
     root = tmp_path / "Audio"
     root.mkdir()

@@ -60,18 +60,10 @@ class FFmpegReader:
     def __iter__(self):
         if self._process.stdout is None:
             raise DecodeError("ffmpeg produced no output")
-        frame_bytes = self._channels * 4
-        chunk_frames = 65536
-        while True:
-            blob = self._process.stdout.read(chunk_frames * frame_bytes)
-            if not blob:
-                break
-            usable = len(blob) - (len(blob) % frame_bytes)
-            if usable <= 0:
-                continue
-            samples = np.frombuffer(blob[:usable], dtype="<f4").astype(np.float64, copy=False)
-            yield samples.reshape(-1, self._channels)
-        self.close()
+        try:
+            yield from iter_f32le_blocks(self._process.stdout.read, self._channels)
+        finally:
+            self.close()
 
     def close(self) -> None:
         if self._closed:
@@ -94,6 +86,34 @@ class FFmpegReader:
         if _ffmpeg_failed(code, killed):
             detail = stderr.decode("utf-8", errors="replace").strip() or f"exit {code}"
             raise DecodeError(detail)
+
+
+def iter_f32le_blocks(read, channels: int, frames_per_read: int = 65536):
+    """Yield every interleaved little-endian float32 frame.
+
+    A short read is kept and joined to the next one. A trailing partial frame
+    is a decode error, not a sample to drop.
+    """
+    if channels < 1:
+        raise DecodeError("channel count must be positive")
+    frame_bytes = channels * 4
+    pending = bytearray()
+    while True:
+        blob = read(frames_per_read * frame_bytes)
+        if not blob:
+            break
+        pending.extend(blob)
+        usable = len(pending) - (len(pending) % frame_bytes)
+        if usable <= 0:
+            continue
+        chunk = bytes(pending[:usable])
+        del pending[:usable]
+        samples = np.frombuffer(chunk, dtype="<f4").astype(np.float64, copy=False)
+        yield np.ascontiguousarray(samples.reshape(-1, channels))
+    if pending:
+        raise DecodeError(
+            f"decoded stream ended inside a frame ({len(pending)} leftover bytes, {frame_bytes} bytes per frame)"
+        )
 
 
 def _probe(path: Path) -> dict:

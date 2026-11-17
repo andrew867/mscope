@@ -47,7 +47,16 @@ mscope compare track-a.json track-b.json
 
 Batch failures are recorded and do not stop the rest of the folder. Subfolders are scanned unless you pass `--no-recursive`.
 
-The progress file stays in the source folder as `mscope.status.json`. Each finished track is written there immediately, and the report file is flushed at the same time, so a stopped run can be started again with the same command. Tracks already marked ok are skipped when the file size, modification time, configuration, and report still match. `--overwrite` analyzes them again. Failed tracks are retried.
+The progress file stays in the source folder as `mscope.status.json`. It is written to `mscope.status.json.tmp` and renamed into place after every track, and the report is flushed at the same time. Each entry stores the MScope version, formula version, analysis-parameter hash, canonical source path, size, modification time, status, report path, decoded-audio fingerprint, Chromaprint fingerprint, and error. A rerun skips a track only when all of those still match this build. An older formula or analyzer version is analyzed again. `--overwrite` analyzes every file again. Failed tracks are retried.
+
+File and batch analysis read the decoder to the end and measure every sample. They do not use the live capture ring buffer, so a slow transform cannot drop audio. Live capture can still report `buffer overruns` when the display falls behind; that count belongs to the capture session only.
+
+The folder summary keeps every physical file. Two identifications are stored on each report:
+
+- The exact fingerprint is a SHA-256 of the decoded PCM. Population statistics and rankings count each of those once. Same master, several folders: one population row. A different master stays separate.
+- Chromaprint, from libchromaprint, links files that are probably the same recording. MScope does not invent its own perceptual hash, and it does not drop anything from the statistics because of one. `exact_duplicate` is the same decoded PCM and is safe to count once. `probable_same_recording` is a Chromaprint match with a close duration and close MScope measurements; the summary counts these as `alternate_encodes` and keeps them in the statistics. `master_variant` is a Chromaprint match whose duration, stereo image, level, or phase differs, so it is analyzed and counted on its own. Install libchromaprint (`chromaprint.dll` on Windows, `libchromaprint` on Linux) before the full library run. Without it, exact hashes still work and Chromaprint fields are left empty.
+
+The summary counts are `physical_files`, `successfully_read`, `exact_unique_audio`, `exact_duplicates`, `recording_groups`, `alternate_encodes`, `master_variants`, and `failed_files`.
 
 Reports and `mscope-summary.json` go to `--report-dir`. When that option is omitted they go to a folder named `mscope` next to the status file. Point `--report-dir` at a local disk when the source is a network drive:
 

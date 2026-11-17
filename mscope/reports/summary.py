@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
-from mscope.analysis.aggregate import rankings, statistics
+from mscope.analysis.aggregate import population, rankings, statistics
+from mscope.analysis.recordings import recording_links
+from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM, FINGERPRINT_NORMALIZATION
 from mscope.models.config import AnalysisConfig
 
 
@@ -13,11 +15,20 @@ def build_summary(batch: dict, config: AnalysisConfig) -> dict:
     results = batch["results"]
     successful = [row for row in results if row.get("ok")]
     failed = [row for row in results if not row.get("ok")]
+    unique, duplicate_groups = population(successful)
+    recordings = recording_links(successful)
     durations = [float(row["duration_seconds"]) for row in successful if row.get("duration_seconds") is not None]
+    unique_durations = [float(row["duration_seconds"]) for row in unique if row.get("duration_seconds") is not None]
+    canonical = {
+        group["audio_fingerprint"]: group.get("canonical_relative_path")
+        for group in duplicate_groups
+    }
+    file_rows = [_file_row(row, canonical, recordings["roles"]) for row in successful]
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": "batch_summary",
         "analyzer": {"name": ANALYZER_NAME, "version": __version__},
+        "identity": config.identity_dict(),
         "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "root": batch["root"],
         "report_dir": batch["report_dir"],
@@ -25,38 +36,78 @@ def build_summary(batch: dict, config: AnalysisConfig) -> dict:
         "configuration": config.to_dict(),
         "configuration_hash": config.hash(),
         "counts": {
+            "physical_files": len(results),
             "total_files": len(results),
+            "successfully_read": len(successful),
             "successful_files": len(successful),
+            "unique_audio": len(unique),
+            "exact_unique_audio": recordings["counts"]["exact_unique_audio"],
+            "exact_duplicates": len(successful) - len(unique),
+            "recording_groups": recordings["counts"]["recording_groups"],
+            "alternate_encodes": recordings["counts"]["alternate_encodes"],
+            "master_variants": recordings["counts"]["master_variants"],
             "failed_files": len(failed),
             "skipped_existing": sum(1 for row in successful if row.get("skipped")),
             "total_duration_seconds": float(sum(durations)),
+            "unique_duration_seconds": float(sum(unique_durations)),
         },
         "failures": [
             {"path": row.get("path"), "filename": row.get("filename"), "error": row.get("error")}
             for row in failed
         ],
-        "files": [
-            {
-                "path": row.get("path"),
-                "filename": row.get("filename"),
-                "relative_path": row.get("relative_path"),
-                "display": row.get("display"),
-                "title": row.get("title"),
-                "artist": row.get("artist"),
-                "album": row.get("album"),
-                "track": row.get("track"),
-                "date": row.get("date"),
-                "report": row.get("report"),
-                "duration_seconds": row.get("duration_seconds"),
-                "mid_percent": row.get("mid_percent"),
-                "side_percent": row.get("side_percent"),
-                "correlation": row.get("correlation"),
-                "mono_retention_percent": row.get("mono_retention_percent"),
-            }
-            for row in successful
-        ],
-        "statistics": statistics(successful),
-        "statistics_note": "Standard deviation is the sample standard deviation (ddof=1). It is 0 when count is 1.",
-        "rankings": rankings(successful),
-        "ranking_note": "Each ranking entry contains the source filename, title, artist, album, and the metric value.",
+        "files": file_rows,
+        "statistics": statistics(unique),
+        "statistics_note": (
+            "Statistics count one row per decoded-audio fingerprint. "
+            "Standard deviation is the sample standard deviation (ddof=1). It is 0 when count is 1."
+        ),
+        "rankings": rankings(unique),
+        "ranking_note": "Rankings count one row per decoded-audio fingerprint and include filename, title, artist, album, and the metric value.",
+        "population_note": (
+            "files lists every physical copy. statistics and rankings count each exact PCM hash once. "
+            "Chromaprint groups alternate encodes and master variants for review, and those streams stay in the statistics."
+        ),
+        "recordings": {key: value for key, value in recordings.items() if key != "roles"},
+        "duplicates": {
+            "algorithm": FINGERPRINT_ALGORITHM,
+            "normalization": FINGERPRINT_NORMALIZATION,
+            "groups": duplicate_groups,
+        },
+    }
+
+
+def _file_row(row: dict, canonical: dict, roles: dict) -> dict:
+    fingerprint = row.get("audio_fingerprint")
+    original = canonical.get(fingerprint)
+    duplicate = bool(original and row.get("relative_path") != original)
+    role = roles.get(fingerprint) or {}
+    recording_role = "exact_duplicate" if duplicate else role.get("role") or "unique"
+    if duplicate:
+        recording_of = original
+    elif role.get("role") in {"probable_same_recording", "master_variant"}:
+        recording_of = role.get("reference")
+    else:
+        recording_of = None
+    return {
+        "path": row.get("path"),
+        "filename": row.get("filename"),
+        "relative_path": row.get("relative_path"),
+        "display": row.get("display"),
+        "title": row.get("title"),
+        "artist": row.get("artist"),
+        "album": row.get("album"),
+        "track": row.get("track"),
+        "date": row.get("date"),
+        "sha256": row.get("sha256"),
+        "audio_fingerprint": fingerprint,
+        "duplicate": duplicate,
+        "duplicate_of": original if duplicate else None,
+        "recording_role": recording_role,
+        "recording_of": recording_of,
+        "report": row.get("report"),
+        "duration_seconds": row.get("duration_seconds"),
+        "mid_percent": row.get("mid_percent"),
+        "side_percent": row.get("side_percent"),
+        "correlation": row.get("correlation"),
+        "mono_retention_percent": row.get("mono_retention_percent"),
     }

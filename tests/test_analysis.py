@@ -97,6 +97,9 @@ def test_repeat_analysis_is_numerically_equivalent(tmp_path):
     second = analyze_file(path, config)
     assert first["configuration_hash"] == second["configuration_hash"]
     assert first["source"]["sha256"] == second["source"]["sha256"]
+    assert first["source"]["audio_fingerprint"]["value"] == second["source"]["audio_fingerprint"]["value"]
+    assert first["source"]["sample_accounting"]["dropped_frames"] == 0
+    assert first["source"]["sample_accounting"]["decoded_frames"] == first["source"]["analyzed_sample_count"]
     assert first["analysis"] == second["analysis"]
     assert first["bands"] == second["bands"]
     assert first["phase"]["correlation"] == second["phase"]["correlation"]

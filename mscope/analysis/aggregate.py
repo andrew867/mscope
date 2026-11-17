@@ -70,6 +70,60 @@ def statistics(rows: list[dict]) -> dict:
     return {key: distribution([row.get(key) for row in rows]) for key in STAT_KEYS}
 
 
+def population(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """One canonical row per decoded-audio fingerprint, plus duplicate groups.
+
+    Rows without a fingerprint stay in the population on their own. Copies are
+    ordered by relative path so the representative is stable across runs.
+    """
+    groups: dict[str, list[dict]] = {}
+    unkeyed: list[dict] = []
+    for row in rows:
+        fingerprint = row.get("audio_fingerprint")
+        if not fingerprint:
+            unkeyed.append(row)
+            continue
+        groups.setdefault(str(fingerprint), []).append(row)
+    unique: list[dict] = []
+    duplicate_groups: list[dict] = []
+    for fingerprint, copies in groups.items():
+        ordered = sorted(copies, key=_copy_key)
+        canonical = ordered[0]
+        unique.append(canonical)
+        if len(ordered) == 1:
+            continue
+        duplicate_groups.append(
+            {
+                "audio_fingerprint": fingerprint,
+                "count": len(ordered),
+                "canonical_relative_path": canonical.get("relative_path"),
+                "copies": [_copy_record(copy) for copy in ordered],
+            }
+        )
+    unique.extend(unkeyed)
+    unique.sort(key=_copy_key)
+    duplicate_groups.sort(key=lambda group: group.get("canonical_relative_path") or "")
+    return unique, duplicate_groups
+
+
+def _copy_key(row: dict) -> tuple[str, str]:
+    return (row.get("relative_path") or "", row.get("path") or "")
+
+
+def _copy_record(row: dict) -> dict:
+    return {
+        "path": row.get("path"),
+        "relative_path": row.get("relative_path"),
+        "filename": row.get("filename"),
+        "display": row.get("display"),
+        "title": row.get("title"),
+        "artist": row.get("artist"),
+        "album": row.get("album"),
+        "sha256": row.get("sha256"),
+        "report": row.get("report"),
+    }
+
+
 def rankings(rows: list[dict], limit: int = 10) -> dict:
     return {
         "highest_mid_percent": _rank(rows, "mid_percent", reverse=True, limit=limit),
@@ -114,6 +168,13 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
         "report": None,
         "duration_seconds": source.get("duration_seconds"),
         "sha256": source.get("sha256"),
+        "audio_fingerprint": (source.get("audio_fingerprint") or {}).get("value"),
+        "fingerprint_algorithm": (source.get("audio_fingerprint") or {}).get("algorithm"),
+        "recording_fingerprint": (source.get("recording_fingerprint") or {}).get("fingerprint"),
+        "recording_fingerprint_raw": (source.get("recording_fingerprint") or {}).get("raw") or [],
+        "recording_fingerprint_error": (source.get("recording_fingerprint") or {}).get("error"),
+        "dropped_frames": (source.get("sample_accounting") or {}).get("dropped_frames"),
+        "stereo_rms_dbfs": analysis.get("stereo_rms_dbfs"),
         "mid_percent": analysis.get("mid_percent"),
         "side_percent": analysis.get("side_percent"),
         "side_mid_db": analysis.get("side_mid_db"),

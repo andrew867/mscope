@@ -6,7 +6,8 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 
-from mscope import EXPERIMENTAL_FORMULA_VERSION
+from mscope import EXPERIMENTAL_FORMULA_VERSION, SCHEMA_VERSION, __version__
+from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM
 
 # Provisional v0 weights. They are versioned and expected to move after
 # listening tests. Raw component measurements stay authoritative.
@@ -180,8 +181,18 @@ class AnalysisConfig:
             "thresholds": self.thresholds.to_dict(),
         }
 
+    def identity_dict(self) -> dict:
+        """Versions that must match before a saved report can be reused."""
+        return {
+            "analyzer_version": __version__,
+            "schema_version": SCHEMA_VERSION,
+            "formula_version": EXPERIMENTAL_FORMULA_VERSION,
+            "fingerprint_algorithm": FINGERPRINT_ALGORITHM,
+        }
+
     def hash(self) -> str:
-        payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        body = {"identity": self.identity_dict(), "parameters": self.to_dict()}
+        payload = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def with_updates(self, **changes: object) -> "AnalysisConfig":

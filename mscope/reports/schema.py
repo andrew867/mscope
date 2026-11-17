@@ -39,6 +39,36 @@ REPORT_SCHEMA = {
                 "kind": {"type": "string"},
                 "path": {"type": ["string", "null"]},
                 "sha256": {"type": ["string", "null"]},
+                "audio_fingerprint": {
+                    "type": "object",
+                    "description": "Hash of the normalized decoded PCM, not the container bytes.",
+                    "properties": {
+                        "algorithm": {"type": "string"},
+                        "value": {"type": "string"},
+                        "sample_rate": {"type": "integer"},
+                        "frames": {"type": "integer"},
+                    },
+                },
+                "recording_fingerprint": {
+                    "type": "object",
+                    "description": "Chromaprint of the decoded audio. It groups recordings and does not collapse population statistics.",
+                    "properties": {
+                        "algorithm": {"type": "string"},
+                        "fingerprint": {"type": ["string", "null"]},
+                        "items": {"type": "integer"},
+                        "error": {"type": ["string", "null"]},
+                    },
+                },
+                "sample_accounting": {
+                    "type": "object",
+                    "description": "Offline analysis is synchronous and dropped_frames is 0.",
+                    "properties": {
+                        "mode": {"type": "string"},
+                        "decoded_frames": {"type": "integer"},
+                        "analyzed_frames": {"type": "integer"},
+                        "dropped_frames": {"type": "integer"},
+                    },
+                },
                 "sample_rate": {"type": "integer"},
                 "channels": {"type": "integer"},
                 "duration_seconds": {"type": ["number", "null"]},

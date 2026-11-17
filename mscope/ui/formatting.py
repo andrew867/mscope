@@ -74,6 +74,9 @@ def plain_report(report: dict) -> str:
         f"album: {_text(metadata.get('album'))}",
         f"decoder: {source.get('decoder')}",
         f"sha256: {source.get('sha256')}",
+        f"audio_fingerprint: {(source.get('audio_fingerprint') or {}).get('value')}",
+        f"recording_fingerprint: {_recording_line(source.get('recording_fingerprint') or {})}",
+        f"dropped_frames: {(source.get('sample_accounting') or {}).get('dropped_frames')}",
         f"sample_rate: {source.get('sample_rate')}",
         f"channels: {source.get('channels')}",
         f"analyzed_sample_count: {source.get('analyzed_sample_count')}",
@@ -108,6 +111,13 @@ def plain_report(report: dict) -> str:
     warning_codes = [item.get("code") for item in report.get("warnings") or []]
     lines.append("warnings: " + (", ".join(warning_codes) if warning_codes else "0"))
     return "\n".join(lines) + "\n"
+
+
+def _recording_line(block: dict) -> str:
+    if block.get("fingerprint"):
+        items = block.get("items")
+        return f"chromaprint items={items}"
+    return block.get("error") or "unavailable"
 
 
 def plain_live(state: dict) -> str:

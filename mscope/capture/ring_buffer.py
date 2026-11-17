@@ -1,4 +1,9 @@
-"""Bounded ring buffer between the audio callback and the DSP worker."""
+"""Bounded ring buffer between the audio callback and the DSP worker.
+
+Live capture can drop the oldest audio when analysis falls behind, and it
+counts that as an overrun. Offline file and batch analysis do not use this
+buffer: they block on the decoder and measure every sample.
+"""
 
 from __future__ import annotations
 
