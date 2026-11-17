@@ -4,21 +4,30 @@ MScope is a local stereo translation and Mid/Side analyzer. It measures how much
 
 It is an analyzer only. It does not modify source audio, normalize it, or recommend mastering moves.
 
-## Install
+## Install on Windows
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
+From PowerShell, in the checkout:
+
+```powershell
+cd C:\src\mscope
+.\install.cmd
+.\mscope.cmd version
+.\mscope.cmd devices
+.\mscope.cmd loopback
+.\mscope.cmd file "C:\Music\song.flac"
 ```
 
-File analysis needs [libsndfile](https://libsndfile.github.io/libsndfile/) (the `soundfile` package). Formats libsndfile cannot open fall back to `ffmpeg` when it is on `PATH`. Live capture needs PortAudio. Windows loopback needs the optional extra:
+`install.cmd` creates `.venv` with the `py -3` launcher and installs MScope into it. `mscope.cmd` runs that interpreter with UTF-8 turned on, which is what the dashboard needs in PowerShell. WASAPI loopback is installed with the package on Windows. `mscope live` reads an input device. `mscope loopback` reads what the default output is playing.
 
-```bash
-pip install -e ".[winloopback]"
+WAV, FLAC, AIFF, and OGG go through libsndfile. AAC and M4A need `ffmpeg` and `ffprobe` on `PATH`:
+
+```powershell
+winget install Gyan.FFmpeg
 ```
 
-WASAPI loopback is only available on Windows. Everywhere else, capture a device with `mscope live`.
+Open a new PowerShell window after winget so `PATH` includes them.
+
+On macOS or Linux the same package installs with `python -m venv .venv`, then `pip install -e ".[dev]"`. Loopback stays Windows-only; use `mscope live` there.
 
 ## Commands
 

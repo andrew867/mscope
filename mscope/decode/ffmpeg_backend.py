@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -51,6 +52,7 @@ class FFmpegReader:
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            **_subprocess_kwargs(),
         )
         self._channels = self.info.channels
         self._closed = False
@@ -77,14 +79,19 @@ class FFmpegReader:
         self._closed = True
         if self._process.stdout is not None:
             self._process.stdout.close()
+        killed = False
         if self._process.poll() is None:
-            self._process.kill()
+            killed = True
+            try:
+                self._process.kill()
+            except OSError:
+                killed = False
         stderr = b""
         if self._process.stderr is not None:
             stderr = self._process.stderr.read()
             self._process.stderr.close()
         code = self._process.wait()
-        if code not in (0, -9):
+        if _ffmpeg_failed(code, killed):
             detail = stderr.decode("utf-8", errors="replace").strip() or f"exit {code}"
             raise DecodeError(detail)
 
@@ -105,7 +112,10 @@ def _probe(path: Path) -> dict:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
+        **_subprocess_kwargs(),
     )
     if completed.returncode != 0:
         detail = completed.stderr.strip() or "ffprobe failed"
@@ -136,6 +146,20 @@ def _probe(path: Path) -> dict:
         "format": (payload.get("format") or {}).get("format_name"),
         "bit_depth": bit_depth,
     }
+
+
+def _subprocess_kwargs() -> dict:
+    if sys.platform != "win32":
+        return {}
+    return {"creationflags": subprocess.CREATE_NO_WINDOW}
+
+
+def _ffmpeg_failed(code: int, killed: bool) -> bool:
+    # Windows TerminateProcess reports exit code 1. That is the normal end of
+    # a pipe we already finished reading, not a decode failure.
+    if killed:
+        return False
+    return code not in (0, -9)
 
 
 def open_audio(path: Path):

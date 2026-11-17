@@ -124,7 +124,8 @@ def _import_backend():
         import pyaudiowpatch as pyaudio
     except Exception as exc:
         raise CaptureError(
-            "PyAudioWPatch is not installed. Install the Windows extra: pip install 'mscope[winloopback]'"
+            "PyAudioWPatch is not installed. From the repo in PowerShell: "
+            ".\\.venv\\Scripts\\python.exe -m pip install -e ."
         ) from exc
     return pyaudio
 

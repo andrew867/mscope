@@ -6,6 +6,7 @@ Each subcommand owns its help text, including copy-pasteable examples.
 from __future__ import annotations
 
 import argparse
+import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -44,6 +45,8 @@ class CommandParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str] | None = None) -> int:
+    multiprocessing.freeze_support()
+    _prepare_windows_console()
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
@@ -441,6 +444,36 @@ def _latency(value: str | None):
 def _require_positive(flag: str, value: int) -> None:
     if value < 1:
         raise ValueError(f"{flag} must be a positive integer. mscope live --device 3 --blocksize 1024")
+
+
+def _prepare_windows_console() -> None:
+    """PowerShell and conhost default to a legacy code page and no ANSI.
+
+    The dashboard prints UTF-8 and Rich color. Enable virtual-terminal
+    processing and decode the console as UTF-8 before the first write.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        enable_vt = 0x0004
+        for std_handle in (-11, -12):
+            handle = kernel32.GetStdHandle(std_handle)
+            mode = ctypes.c_uint()
+            if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                kernel32.SetConsoleMode(handle, mode.value | enable_vt)
+    except Exception:
+        pass
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
 
 
 def _emit_report(report: dict, plain: bool, pretty: bool) -> None:

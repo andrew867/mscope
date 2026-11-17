@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from mscope.decode.ffmpeg_backend import _ffmpeg_failed, _subprocess_kwargs
 from tests.signals import antiphase_bass, mono_bass, wide_highs
 
 
@@ -138,3 +139,14 @@ def test_loopback_is_refused_off_windows_and_devices_do_not_crash():
     payload = json.loads(devices.stdout)
     assert "devices" in payload
     assert "default_input" in payload
+
+
+def test_ffmpeg_shutdown_ignores_the_windows_kill_code():
+    assert _ffmpeg_failed(0, killed=False) is False
+    assert _ffmpeg_failed(-9, killed=False) is False
+    assert _ffmpeg_failed(1, killed=False) is True
+    assert _ffmpeg_failed(1, killed=True) is False
+    if sys.platform == "win32":
+        assert "creationflags" in _subprocess_kwargs()
+    else:
+        assert _subprocess_kwargs() == {}

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import fnmatch
-from concurrent.futures import ProcessPoolExecutor, as_completed
+import sys
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from mscope.analysis.aggregate import slim_report
@@ -83,7 +84,11 @@ def run_batch(
         for job in jobs:
             results.append(_analyze_job(job, config))
     else:
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        # Windows starts child interpreters with spawn. Threads stay inside the
+        # PowerShell process that already imported mscope, so batch does not
+        # re-launch the console script once per file.
+        pool_type = ThreadPoolExecutor if sys.platform == "win32" else ProcessPoolExecutor
+        with pool_type(max_workers=workers) as pool:
             futures = [pool.submit(_analyze_job, job, config) for job in jobs]
             for future in as_completed(futures):
                 results.append(future.result())

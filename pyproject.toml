@@ -10,6 +10,7 @@ dependencies = [
     "soundfile>=0.12",
     "sounddevice>=0.4",
     "rich>=13",
+    "PyAudioWPatch>=0.2.12.7; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
