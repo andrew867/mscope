@@ -27,7 +27,19 @@ winget install Gyan.FFmpeg
 
 Open a new PowerShell window after winget so `PATH` includes them.
 
-On macOS or Linux the same package installs with `python -m venv .venv`, then `pip install -e ".[dev]"`. Loopback stays Windows-only; use `mscope live` there.
+## Install on Linux
+
+From the checkout:
+
+```bash
+./install.sh
+./mscope.sh version
+./mscope.sh batch "/path/to/audio" --report-dir .
+```
+
+`install.sh` creates `.venv` and installs MScope into it. `mscope.sh` runs that interpreter. Loopback stays Windows-only; use `mscope live` for an input device.
+
+WAV, FLAC, AIFF, and OGG go through libsndfile. AAC and M4A need `ffmpeg` and `ffprobe` on `PATH`. Chromaprint links need `libchromaprint`. The installer prints the package names when either one is missing. Exact PCM hashes still run without Chromaprint.
 
 ## Commands
 
