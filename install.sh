@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 # Create .venv in this checkout and install MScope into it.
+# A mscope command is placed on PATH so it runs from any directory.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
+
+SYSTEM=0
+if [[ "${1:-}" == "--system" ]]; then
+  SYSTEM=1
+elif [[ -n "${1:-}" ]]; then
+  echo "Unknown option: $1"
+  echo "  ./install.sh"
+  echo "  ./install.sh --system"
+  exit 2
+fi
 
 PYTHON=""
 for candidate in python3 python; do
@@ -29,6 +40,38 @@ fi
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -e ".[dev]"
 
+write_launcher() {
+  local dest_dir="$1"
+  local dest="$dest_dir/mscope"
+  local python_q
+  python_q="$(printf '%q' "$ROOT/.venv/bin/python")"
+  mkdir -p "$dest_dir"
+  cat > "$dest" << EOF
+#!/usr/bin/env bash
+export PYTHONUTF8=1
+export PYTHONIOENCODING=utf-8
+exec $python_q -X utf8 -m mscope "\$@"
+EOF
+  chmod 755 "$dest"
+}
+
+ensure_user_path() {
+  local line='export PATH="$HOME/.local/bin:$PATH"'
+  local rc
+  local found=0
+  for rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [[ -f "$rc" ]]; then
+      found=1
+      if ! grep -Fq '.local/bin' "$rc"; then
+        printf '\n%s\n' "$line" >> "$rc"
+      fi
+    fi
+  done
+  if [[ "$found" -eq 0 ]]; then
+    printf '%s\n' "$line" >> "$HOME/.bashrc"
+  fi
+}
+
 echo
 if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
   echo "ffmpeg and ffprobe were not found. WAV, FLAC, AIFF, and OGG still decode."
@@ -45,6 +88,24 @@ if ! ldconfig -p 2>/dev/null | grep -q 'libchromaprint\.so'; then
   echo
 fi
 
-echo "Installed. From this folder:"
-echo "  ./mscope.sh version"
-echo "  ./mscope.sh batch \"/path/to/audio\" --report-dir ."
+write_launcher "$HOME/.local/bin"
+ensure_user_path
+
+if [[ "$SYSTEM" -eq 1 ]]; then
+  if [[ "$(id -u)" -eq 0 ]]; then
+    write_launcher /usr/local/bin
+  else
+    sudo install -m 0755 "$HOME/.local/bin/mscope" /usr/local/bin/mscope
+  fi
+  echo "System command: /usr/local/bin/mscope"
+fi
+
+echo "Installed. From any directory:"
+echo "  mscope version"
+echo "  mscope batch \"/path/to/audio\" --report-dir ."
+if [[ "$SYSTEM" -eq 0 ]]; then
+  echo
+  echo "That command is $HOME/.local/bin/mscope."
+  echo "Open a new terminal if this shell does not find it yet."
+  echo "For every account on this machine: ./install.sh --system"
+fi

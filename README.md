@@ -33,11 +33,11 @@ From the checkout:
 
 ```bash
 ./install.sh
-./mscope.sh version
-./mscope.sh batch "/path/to/audio" --report-dir .
+mscope version
+mscope batch "/path/to/audio" --report-dir .
 ```
 
-`install.sh` creates `.venv` and installs MScope into it. `mscope.sh` runs that interpreter. Loopback stays Windows-only; use `mscope live` for an input device.
+`install.sh` creates `.venv`, installs MScope into it, and puts a `mscope` command in `~/.local/bin` so it runs from any directory. Open a new terminal if the current one does not see it yet. `./install.sh --system` also installs that command in `/usr/local/bin` for every account. `./mscope.sh` still runs the checkout in place. Loopback stays Windows-only; use `mscope live` for an input device.
 
 WAV, FLAC, AIFF, and OGG go through libsndfile. AAC and M4A need `ffmpeg` and `ffprobe` on `PATH`. Chromaprint links need `libchromaprint`. The installer prints the package names when either one is missing. Exact PCM hashes still run without Chromaprint.
 
