@@ -80,7 +80,17 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; 
   echo "  Debian:  sudo apt install ffmpeg"
   echo
 fi
-if ! ldconfig -p 2>/dev/null | grep -q 'libchromaprint\.so'; then
+# Ask the loader MScope uses. "ldconfig -p | grep -q" is unreliable under pipefail:
+# grep exits at the first match, ldconfig gets SIGPIPE, and the check says missing.
+chromaprint_line="$(
+  .venv/bin/python -c 'from mscope.dsp.chromaprint_stream import chromaprint_status; status=chromaprint_status(); print("yes" if status.get("available") else "no"); print(status.get("library_version") or "")'
+)" || chromaprint_line=$'no\n'
+chromaprint_ok="${chromaprint_line%%$'\n'*}"
+chromaprint_version="${chromaprint_line#*$'\n'}"
+if [[ "$chromaprint_ok" == yes ]]; then
+  echo "Chromaprint ${chromaprint_version} is available."
+  echo
+else
   echo "libchromaprint was not found. Exact PCM hashes still work."
   echo "Install it before a library run so Chromaprint links are recorded:"
   echo "  Arch:    sudo pacman -S chromaprint"

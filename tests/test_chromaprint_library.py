@@ -22,6 +22,7 @@ def test_windows_searches_for_a_dll_beside_fpcalc_and_on_path():
 def test_linux_and_macos_keep_their_own_library_names():
     linux = library_candidates("linux", "", None, "/lib/libchromaprint.so.1", "/usr/bin/python")
     assert linux[0] == "/lib/libchromaprint.so.1"
+    assert "/usr/lib/libchromaprint.so.1" in linux
     assert "libchromaprint.so.1" in linux
     assert all("dylib" not in item and not item.endswith(".dll") for item in linux)
     macos = library_candidates("darwin", "", None, None, "/usr/bin/python")

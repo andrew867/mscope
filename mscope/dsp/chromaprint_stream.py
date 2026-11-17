@@ -57,6 +57,10 @@ def library_candidates(
             ordered.append(value)
 
     add(found)
+    if platform == "linux":
+        for directory in ("/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib"):
+            for name in names:
+                add(str(Path(directory) / name))
     if platform == "win32":
         directories = []
         if fpcalc:
