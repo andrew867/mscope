@@ -1,0 +1,173 @@
+"""Statistics and rankings across a folder of reports."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+
+STAT_KEYS = (
+    "mid_percent",
+    "side_percent",
+    "side_mid_db",
+    "correlation",
+    "mono_retention_percent",
+    "bass_120_mid_percent",
+    "bass_250_mid_percent",
+    "bass_500_mid_percent",
+    "core_retention_percent",
+    "presence_retention_percent",
+    "hf_retention_percent",
+    "negative_correlation_window_percent",
+    "anti_phase_duration_percent",
+    "crest_factor_db",
+    "integrated_lufs",
+)
+
+
+def distribution(values: list[float | None]) -> dict:
+    clean = []
+    for value in values:
+        if value is None:
+            continue
+        number = float(value)
+        if math.isfinite(number):
+            clean.append(number)
+    if not clean:
+        return {
+            "count": 0,
+            "minimum": None,
+            "maximum": None,
+            "mean": None,
+            "median": None,
+            "std": None,
+            "p5": None,
+            "p25": None,
+            "p75": None,
+            "p95": None,
+        }
+    array = np.asarray(clean, dtype=np.float64)
+    std = float(np.std(array, ddof=1)) if array.size > 1 else 0.0
+    return {
+        "count": int(array.size),
+        "minimum": float(np.min(array)),
+        "maximum": float(np.max(array)),
+        "mean": float(np.mean(array)),
+        "median": float(np.median(array)),
+        "std": std,
+        "p5": float(np.percentile(array, 5)),
+        "p25": float(np.percentile(array, 25)),
+        "p75": float(np.percentile(array, 75)),
+        "p95": float(np.percentile(array, 95)),
+    }
+
+
+def statistics(rows: list[dict]) -> dict:
+    return {key: distribution([row.get(key) for row in rows]) for key in STAT_KEYS}
+
+
+def rankings(rows: list[dict], limit: int = 10) -> dict:
+    return {
+        "highest_mid_percent": _rank(rows, "mid_percent", reverse=True, limit=limit),
+        "highest_side_percent": _rank(rows, "side_percent", reverse=True, limit=limit),
+        "strongest_bass_mono_coherence": _rank(rows, "bass_120_mid_percent", reverse=True, limit=limit),
+        "largest_hf_mono_loss": _rank_loss(rows, limit),
+        "lowest_correlation": _rank(rows, "correlation", reverse=False, limit=limit),
+        "highest_negative_correlation_duration": _rank(
+            rows, "anti_phase_duration_seconds", reverse=True, limit=limit
+        ),
+        "best_core_band_retention": _rank(rows, "core_retention_percent", reverse=True, limit=limit),
+    }
+
+
+def slim_report(report: dict, root: Path | None = None) -> dict:
+    analysis = report["analysis"]
+    source = report["source"]
+    path = source.get("path") or ""
+    filename = source.get("filename") or Path(path).name
+    relative = source.get("relative_path") or filename
+    bass = {int(item["high_hz"]): item for item in report.get("bass_coherence") or [] if item.get("high_hz") is not None}
+    core = {item["name"]: item for item in report.get("core_stability") or []}
+    high = next((item for item in report.get("hypothesis_bands") or [] if item.get("name") == "high"), None)
+    phase = report.get("phase") or {}
+    dynamics = report.get("dynamics") or {}
+    lufs = dynamics.get("lufs") or {}
+    index = report.get("experimental_mono_translation_index") or {}
+    return {
+        "path": path,
+        "relative_path": relative,
+        "filename": filename,
+        "report": None,
+        "duration_seconds": source.get("duration_seconds"),
+        "sha256": source.get("sha256"),
+        "mid_percent": analysis.get("mid_percent"),
+        "side_percent": analysis.get("side_percent"),
+        "side_mid_db": analysis.get("side_mid_db"),
+        "correlation": analysis.get("correlation"),
+        "mono_retention_percent": analysis.get("mono_retention_percent"),
+        "bass_120_mid_percent": _band_value(bass, 120, "mid_percent"),
+        "bass_250_mid_percent": _band_value(bass, 250, "mid_percent"),
+        "bass_500_mid_percent": _band_value(bass, 500, "mid_percent"),
+        "core_retention_percent": (core.get("core") or {}).get("mono_retention_percent"),
+        "presence_retention_percent": (core.get("presence") or {}).get("mono_retention_percent"),
+        "hf_retention_percent": None if high is None else high.get("mono_retention_percent"),
+        "hf_mono_loss_percent": None
+        if high is None or high.get("mono_retention_percent") is None
+        else 100.0 - float(high["mono_retention_percent"]),
+        "negative_correlation_window_percent": phase.get("negative_correlation_window_percent"),
+        "anti_phase_duration_seconds": phase.get("anti_phase_duration_seconds"),
+        "anti_phase_duration_percent": phase.get("anti_phase_duration_percent"),
+        "crest_factor_db": analysis.get("crest_factor_db"),
+        "integrated_lufs": lufs.get("integrated_lufs"),
+        "experimental_index": index.get("value") if isinstance(index, dict) else None,
+        "warnings": [item.get("code") for item in report.get("warnings") or []],
+        "root": None if root is None else str(root),
+    }
+
+
+def _band_value(bass: dict, cutoff: int, key: str):
+    for hz, item in bass.items():
+        if abs(float(hz) - cutoff) < 1e-6:
+            return item.get(key)
+    return None
+
+
+def _rank(rows: list[dict], key: str, reverse: bool, limit: int) -> list[dict]:
+    ranked = []
+    for row in rows:
+        value = row.get(key)
+        if value is None or not math.isfinite(float(value)):
+            continue
+        ranked.append(
+            {
+                "path": row.get("path"),
+                "filename": row.get("filename") or Path(row.get("path") or "").name,
+                "relative_path": row.get("relative_path"),
+                "value": float(value),
+                "metric": key,
+            }
+        )
+    ranked.sort(key=lambda item: (-item["value"], item["filename"] or "") if reverse else (item["value"], item["filename"] or ""))
+    return ranked[:limit]
+
+
+def _rank_loss(rows: list[dict], limit: int) -> list[dict]:
+    ranked = []
+    for row in rows:
+        value = row.get("hf_mono_loss_percent")
+        if value is None or not math.isfinite(float(value)):
+            continue
+        ranked.append(
+            {
+                "path": row.get("path"),
+                "filename": row.get("filename") or Path(row.get("path") or "").name,
+                "relative_path": row.get("relative_path"),
+                "value": float(value),
+                "mono_retention_percent": row.get("hf_retention_percent"),
+                "metric": "hf_mono_loss_percent",
+            }
+        )
+    ranked.sort(key=lambda item: (-item["value"], item["filename"] or ""))
+    return ranked[:limit]

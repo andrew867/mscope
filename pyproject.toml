@@ -1,0 +1,32 @@
+[project]
+name = "mscope"
+version = "0.1.0"
+description = "Stereo translation and Mid/Side analyzer for files, folders, and realtime capture."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "soundfile>=0.12",
+    "sounddevice>=0.4",
+    "rich>=13",
+]
+
+[project.optional-dependencies]
+winloopback = ["PyAudioWPatch>=0.2.12.7"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+mscope = "mscope.cli.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["mscope*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]

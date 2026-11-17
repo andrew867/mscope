@@ -1,0 +1,8 @@
+"""MScope: stereo translation and Mid/Side analysis."""
+
+__version__ = "0.1.0"
+SCHEMA_VERSION = "1.0"
+ANALYZER_NAME = "mscope"
+
+EXPERIMENTAL_NOTICE = "EXPERIMENTAL — NOT A STANDARDIZED AUDIO METRIC"
+EXPERIMENTAL_FORMULA_VERSION = "0.1.0"

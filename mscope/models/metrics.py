@@ -1,0 +1,70 @@
+"""Shared metric names and the experimental mono-translation index."""
+
+from __future__ import annotations
+
+from mscope import EXPERIMENTAL_FORMULA_VERSION, EXPERIMENTAL_NOTICE
+from mscope.dsp.numbers import clamp
+from mscope.models.config import EXPERIMENTAL_WEIGHTS
+
+DEFINITIONS = {
+    "mid": "(L + R) / 2",
+    "side": "(L - R) / 2",
+    "sum": "L + R, the raw sum. Its energy is four times normalized Mid energy.",
+    "diff": "L - R, the raw difference. Its energy is four times normalized Side energy.",
+    "energy": "E_X = mean(X^2). Mid percent uses normalized Mid and Side, not the raw sum and difference.",
+    "mid_percent": "100 * E_M / (E_M + E_S)",
+    "side_percent": "100 * E_S / (E_M + E_S)",
+    "mono_retention_percent": (
+        "100 * E_M / (E_M + E_S). This is the fraction of stereo energy that remains in a "
+        "conventional L+R mono fold. It is not perceptual loudness."
+    ),
+    "side_mid_db": "10 * log10(E_S / E_M). Null when either energy is zero.",
+    "correlation": "sum(L*R) / sqrt(sum(L^2) * sum(R^2)), without mean removal.",
+    "identity": "E_L + E_R = 2 * (E_M + E_S)",
+}
+
+
+def experimental_index(
+    bass_mono_retention: float | None,
+    core_retention: float | None,
+    presence_retention: float | None,
+    negative_correlation_percent: float | None,
+    lf_side_percent: float | None,
+) -> dict:
+    """Version 0.1.0 heuristic. Weights are provisional and not a standard."""
+    components = {
+        "bass_mono_retention": bass_mono_retention,
+        "core_band_retention": core_retention,
+        "presence_band_retention": presence_retention,
+        "negative_correlation_complement": None
+        if negative_correlation_percent is None
+        else 100.0 - negative_correlation_percent,
+        "lf_side_complement": None if lf_side_percent is None else 100.0 - lf_side_percent,
+    }
+    available = {key: value for key, value in components.items() if value is not None}
+    weights = dict(EXPERIMENTAL_WEIGHTS)
+    if not available:
+        value = None
+        used_weights = {key: weights[key] for key in weights}
+    else:
+        weight_sum = sum(weights[key] for key in available)
+        value = 0.0
+        used_weights = {}
+        for key, component in available.items():
+            used_weights[key] = weights[key] / weight_sum
+            bounded = clamp(component, 0.0, 100.0)
+            value += used_weights[key] * (0.0 if bounded is None else bounded)
+    return {
+        "experimental": True,
+        "weights_frozen": False,
+        "notice": EXPERIMENTAL_NOTICE,
+        "formula_version": EXPERIMENTAL_FORMULA_VERSION,
+        "value": value,
+        "weights": weights,
+        "normalized_weights": used_weights,
+        "components": components,
+        "purpose": (
+            "Compare this heuristic with listening tests. It is not a standardized "
+            "audio metric and it does not predict commercial results. Raw measurements remain authoritative."
+        ),
+    }

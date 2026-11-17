@@ -1,0 +1,116 @@
+"""JSON Schema for MScope 1.0 reports."""
+
+from __future__ import annotations
+
+from mscope import SCHEMA_VERSION
+
+REPORT_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://mscope.local/schema/report-1.0.json",
+    "title": "MScope analysis report",
+    "type": "object",
+    "required": [
+        "schema_version",
+        "analyzer",
+        "source",
+        "analysis",
+        "bands",
+        "dynamics",
+        "phase",
+        "warnings",
+        "configuration",
+        "configuration_hash",
+    ],
+    "properties": {
+        "schema_version": {"type": "string", "const": SCHEMA_VERSION},
+        "analyzer": {
+            "type": "object",
+            "required": ["name", "version"],
+            "properties": {
+                "name": {"type": "string"},
+                "version": {"type": "string"},
+            },
+        },
+        "analyzed_at": {"type": "string"},
+        "source": {
+            "type": "object",
+            "required": ["sample_rate", "channels", "analyzed_sample_count", "decoder"],
+            "properties": {
+                "kind": {"type": "string"},
+                "path": {"type": ["string", "null"]},
+                "sha256": {"type": ["string", "null"]},
+                "sample_rate": {"type": "integer"},
+                "channels": {"type": "integer"},
+                "duration_seconds": {"type": ["number", "null"]},
+                "analyzed_sample_count": {"type": "integer"},
+                "decoder": {"type": "string"},
+            },
+        },
+        "analysis": {
+            "type": "object",
+            "required": [
+                "mid_percent",
+                "side_percent",
+                "side_mid_db",
+                "correlation",
+                "mono_retention_percent",
+            ],
+            "properties": {
+                "mid_percent": {"type": ["number", "null"]},
+                "side_percent": {"type": ["number", "null"]},
+                "side_mid_db": {"type": ["number", "null"]},
+                "correlation": {"type": ["number", "null"]},
+                "mono_retention_percent": {"type": ["number", "null"]},
+            },
+            "description": "mono_retention_percent equals mid_percent. It is an energy fraction, not loudness.",
+        },
+        "bands": {"type": "object"},
+        "hypothesis_bands": {"type": "array"},
+        "bass_coherence": {"type": "array"},
+        "core_stability": {"type": "array"},
+        "side_distribution": {"type": "object"},
+        "dynamics": {"type": "object"},
+        "phase": {"type": "object"},
+        "experimental_mono_translation_index": {
+            "type": ["object", "null"],
+            "description": "EXPERIMENTAL — NOT A STANDARDIZED AUDIO METRIC",
+        },
+        "timeline": {"type": ["array", "null"]},
+        "flags": {"type": "array"},
+        "warnings": {"type": "array"},
+        "configuration": {"type": "object"},
+        "configuration_hash": {"type": "string"},
+    },
+    "description": (
+        "Numbers are never NaN or Infinity. Unavailable values are null. "
+        "Identical audio and configuration produce numerically equivalent measurements."
+    ),
+}
+
+
+SUMMARY_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://mscope.local/schema/summary-1.0.json",
+    "title": "MScope folder summary",
+    "type": "object",
+    "required": [
+        "schema_version",
+        "analyzed_at",
+        "root",
+        "configuration",
+        "counts",
+        "statistics",
+        "rankings",
+    ],
+    "properties": {
+        "schema_version": {"type": "string"},
+        "analyzed_at": {"type": "string"},
+        "root": {"type": "string"},
+        "configuration": {"type": "object"},
+        "configuration_hash": {"type": "string"},
+        "counts": {"type": "object"},
+        "statistics": {"type": "object"},
+        "rankings": {"type": "object"},
+        "failures": {"type": "array"},
+    },
+}

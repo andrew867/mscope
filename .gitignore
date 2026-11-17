@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+*.mscope.json
+mscope-summary.json
+mscope-reports/
+.DS_Store
+*.tmp

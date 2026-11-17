@@ -1,0 +1,457 @@
+"""MScope commands.
+
+Each subcommand owns its help text, including copy-pasteable examples.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from mscope import SCHEMA_VERSION, __version__
+from mscope.analysis.batch import DEFAULT_INCLUDE, discover_files, report_path_for, run_batch
+from mscope.analysis.compare import compare_reports
+from mscope.analysis.file import analyze_file
+from mscope.analysis.realtime import run_realtime
+from mscope.capture.base import CaptureError
+from mscope.capture.sounddevice_backend import SoundDeviceCapture, enumerate_devices
+from mscope.capture.wasapi_loopback import WasapiLoopbackCapture
+from mscope.decode.base import DecodeError
+from mscope.decode.ffmpeg_backend import open_audio
+from mscope.models.config import DEFAULT_BANDS, AnalysisConfig, Thresholds, parse_band_list, parse_cutoffs
+from mscope.reports.json_writer import dumps, read_json, write_json
+from mscope.reports.schema import REPORT_SCHEMA, SUMMARY_SCHEMA
+from mscope.reports.summary import build_summary
+from mscope.ui.formatting import plain_report
+from mscope.ui.live import file_panel
+from mscope.ui.tables import compare_table, device_table
+
+
+class CommandParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        examples = {
+            "mscope file": 'mscope file "song.flac"',
+            "mscope batch": 'mscope batch "D:\\Music\\Test Set" --recursive',
+            "mscope compare": "mscope compare track-a.json track-b.json",
+            "mscope live": "mscope live --device 3",
+            "mscope loopback": 'mscope loopback --device "Speakers"',
+        }
+        print(f"Error: {message}", file=sys.stderr)
+        print(f"  {examples.get(self.prog, 'mscope --help')}", file=sys.stderr)
+        raise SystemExit(2)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+        return int(args.func(args))
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        return 0
+    except DecodeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except CaptureError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = CommandParser(
+        prog="mscope",
+        description="Stereo translation and Mid/Side analyzer. Analysis never modifies source audio.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  mscope version\n"
+            "  mscope devices\n"
+            "  mscope file \"song.flac\"\n"
+            "  mscope batch \"D:\\Music\\Test Set\" --recursive\n"
+            "  mscope compare track-a.json track-b.json\n"
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"mscope {__version__} (schema {SCHEMA_VERSION})")
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--fft-size", type=int, default=8192, help="FFT length, power of two (default: 8192)")
+    shared.add_argument("--hop-size", type=int, default=None, help="FFT hop in samples (default: half the FFT)")
+    shared.add_argument("--window", default="hann", help="Analysis window: hann, hamming, blackman, boxcar")
+    shared.add_argument(
+        "--window-seconds",
+        type=float,
+        default=1.0,
+        dest="timeline_seconds",
+        help="Correlation and timeline window. Common values: 0.1, 0.25, 0.5, 1, 3, 10",
+    )
+    shared.add_argument("--bands", default=None, help="Override detail bands, for example 20-80:sub,80-250:bass")
+    shared.add_argument("--bass-cutoffs", default=None, help="LF coherence cutoffs in Hz (default: 120,250,500)")
+    shared.add_argument(
+        "--threshold",
+        action="append",
+        default=[],
+        help="Override one flag threshold, for example lf-side-percent=5. Repeatable.",
+    )
+    shared.add_argument("--silence-dbfs", type=float, default=-80.0, help="Silence threshold in dBFS (default: -80)")
+    shared.add_argument("--clip-threshold", type=float, default=0.999, help="Absolute sample level counted as a clip")
+    shared.add_argument("--true-peak", action="store_true", help="Estimate true peak with 4x resampling")
+    shared.add_argument("--no-lufs", action="store_true", help="Skip K-weighted loudness")
+    shared.add_argument("--no-experimental", action="store_true", help="Skip the experimental mono translation index")
+    shared.add_argument("--timeline", action="store_true", help="Store per-window metrics in the JSON report")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=CommandParser)
+
+    version = sub.add_parser("version", help="Print the analyzer and schema versions", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope version\n  mscope version --json\n")
+    version.add_argument("--json", action="store_true", help="Print a JSON object")
+    version.set_defaults(func=cmd_version)
+
+    schema = sub.add_parser("schema", help="Print the JSON schema", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope schema\n  mscope schema --kind summary\n")
+    schema.add_argument("--kind", choices=("report", "summary", "all"), default="all")
+    schema.set_defaults(func=cmd_schema)
+
+    devices = sub.add_parser("devices", help="List capture and playback devices", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope devices\n  mscope devices --json\n  mscope devices --plain\n")
+    devices.add_argument("--json", action="store_true")
+    devices.add_argument("--plain", action="store_true")
+    devices.set_defaults(func=cmd_devices)
+
+    live = sub.add_parser("live", parents=[shared], help="Analyze a realtime input", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope live --device 3\n  mscope live --device 3 --samplerate 48000 --blocksize 1024 --duration 30 --report live.json\n  mscope live --jsonl live.jsonl --plain\n")
+    _capture_args(live)
+    live.set_defaults(func=cmd_live)
+
+    loopback = sub.add_parser("loopback", parents=[shared], help="Analyze Windows WASAPI loopback", formatter_class=argparse.RawDescriptionHelpFormatter, epilog='Examples:\n  mscope loopback\n  mscope loopback --device "Speakers"\n  mscope loopback --default --duration 15 --report loop.json\n')
+    loopback.add_argument("--device", default=None, help="Loopback device name or index")
+    loopback.add_argument("--default", action="store_true", help="Use the default output's loopback device")
+    _capture_runtime_args(loopback)
+    loopback.set_defaults(func=cmd_loopback)
+
+    file_cmd = sub.add_parser("file", parents=[shared], help="Analyze one audio file", formatter_class=argparse.RawDescriptionHelpFormatter, epilog='Examples:\n  mscope file "song.flac"\n  mscope file "song.flac" --timeline --json song.analysis.json\n  mscope file "song.flac" --json - --plain\n  mscope file "song.flac" --dry-run\n')
+    file_cmd.add_argument("path", help="Audio file to analyze")
+    file_cmd.add_argument("--json", default=None, help="Write the JSON report to this path, or - for stdout")
+    file_cmd.add_argument("--plain", action="store_true", help="Key-value summary without the Rich panel")
+    file_cmd.add_argument("--pretty", action="store_true", help="Force the Rich panel")
+    file_cmd.add_argument("--dry-run", action="store_true", help="Probe the file and print its format without analyzing")
+    file_cmd.set_defaults(func=cmd_file)
+
+    batch = sub.add_parser("batch", parents=[shared], help="Analyze a folder of audio files", formatter_class=argparse.RawDescriptionHelpFormatter, epilog='Examples:\n  mscope batch "D:\\Music\\Test Set"\n  mscope batch "D:\\Music\\Test Set" --recursive --include "*.wav,*.flac" --workers 4\n  mscope batch ./music --resume --report-dir ./mscope-reports\n  mscope batch ./music --dry-run\n')
+    batch.add_argument("path", help="Folder to scan")
+    batch.add_argument("--recursive", action="store_true")
+    batch.add_argument("--include", default=DEFAULT_INCLUDE, help="Comma-separated globs")
+    batch.add_argument("--exclude", default=None, help="Comma-separated globs to skip")
+    batch.add_argument("--workers", type=int, default=None, help="Concurrent files (default: up to 4)")
+    batch.add_argument("--report-dir", default=None, help="Directory for per-file JSON reports")
+    batch.add_argument("--resume", action="store_true", help="Skip files whose report matches this configuration")
+    batch.add_argument("--overwrite", action="store_true", help="Regenerate reports even when --resume is set")
+    batch.add_argument("--summary", default=None, help="Summary JSON path (default: <report-dir>/mscope-summary.json)")
+    batch.add_argument("--dry-run", action="store_true", help="List the files that would be analyzed")
+    batch.add_argument("--quiet", "-q", action="store_true", help="Hide per-file progress")
+    batch.set_defaults(func=cmd_batch)
+
+    compare = sub.add_parser("compare", help="Compare two JSON reports", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope compare track-a.json track-b.json\n  mscope compare track-a.json track-b.json --json diff.json\n  mscope compare track-a.json track-b.json --plain\n")
+    compare.add_argument("left")
+    compare.add_argument("right")
+    compare.add_argument("--json", default=None, help="Write the diff JSON to this path, or - for stdout")
+    compare.add_argument("--plain", action="store_true")
+    compare.set_defaults(func=cmd_compare)
+    return parser
+
+
+def _capture_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--device", default=None, help="Input index or name. Omit to use the default input.")
+    _capture_runtime_args(parser)
+
+
+def _capture_runtime_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--samplerate", type=int, default=None)
+    parser.add_argument("--channels", type=int, default=None)
+    parser.add_argument("--blocksize", type=int, default=1024)
+    parser.add_argument("--latency", default=None, help="Seconds, or low/high where the backend supports it")
+    parser.add_argument("--duration", type=float, default=None, help="Stop after this many seconds of audio")
+    parser.add_argument("--report", default=None, help="Write the session JSON report")
+    parser.add_argument("--jsonl", default=None, help="Append one timeline JSON object per window")
+    parser.add_argument("--plain", action="store_true")
+    parser.add_argument("--pretty", action="store_true")
+    parser.add_argument("--refresh", type=float, default=8.0, help="Visual updates per second, clamped to 4-10")
+
+
+def cmd_version(args: argparse.Namespace) -> int:
+    payload = {"name": "mscope", "version": __version__, "schema_version": SCHEMA_VERSION}
+    if args.json:
+        sys.stdout.write(dumps(payload))
+    else:
+        print(f"mscope {__version__}")
+        print(f"schema {SCHEMA_VERSION}")
+    return 0
+
+
+def cmd_schema(args: argparse.Namespace) -> int:
+    if args.kind == "report":
+        payload = REPORT_SCHEMA
+    elif args.kind == "summary":
+        payload = SUMMARY_SCHEMA
+    else:
+        payload = {"schema_version": SCHEMA_VERSION, "report": REPORT_SCHEMA, "summary": SUMMARY_SCHEMA}
+    sys.stdout.write(dumps(payload))
+    return 0
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    payload = enumerate_devices()
+    if args.json:
+        sys.stdout.write(dumps(payload))
+        return 0 if payload.get("error") is None else 1
+    if payload.get("error"):
+        print(f"Error: {payload['error']}", file=sys.stderr)
+        print("  mscope devices", file=sys.stderr)
+        return 1
+    print(f"default_input: {payload['default_input']}")
+    print(f"default_output: {payload['default_output']}")
+    print(f"default_wasapi_loopback: {payload['default_wasapi_loopback']}")
+    if args.plain or not sys.stdout.isatty():
+        for device in payload["devices"]:
+            rates = ",".join(str(rate) for rate in device["sample_rates"]) or str(device["default_sample_rate"])
+            loop = device["loopback"]
+            loop_text = "yes" if loop is True else "no" if loop is False else "unknown"
+            print(
+                f"{device['index']}\t{device['host_api']}\t{device['name']}\t"
+                f"in={device['input_channels']}\tout={device['output_channels']}\t"
+                f"rates={rates}\tloopback={loop_text}"
+            )
+        return 0
+    from rich.console import Console
+
+    console = Console()
+    console.print(device_table(payload))
+    if not payload["devices"]:
+        console.print("No audio devices found.")
+    return 0
+
+
+def cmd_live(args: argparse.Namespace) -> int:
+    _require_positive("--blocksize", args.blocksize)
+    latency = _latency(args.latency)
+    capture = SoundDeviceCapture(
+        device=args.device,
+        sample_rate=args.samplerate,
+        channels=args.channels,
+        blocksize=args.blocksize,
+        latency=latency,
+    )
+    run_realtime(
+        capture,
+        _config(args, timeline=bool(args.timeline or args.jsonl)),
+        duration=args.duration,
+        jsonl_path=args.jsonl,
+        report_path=args.report,
+        plain=args.plain,
+        pretty=args.pretty,
+        refresh_hz=args.refresh,
+    )
+    return 0
+
+
+def cmd_loopback(args: argparse.Namespace) -> int:
+    if args.default and args.device:
+        print("Error: use either --device or --default.", file=sys.stderr)
+        print('  mscope loopback --device "Speakers"', file=sys.stderr)
+        return 2
+    _require_positive("--blocksize", args.blocksize)
+    capture = WasapiLoopbackCapture(
+        device=args.device,
+        use_default=args.default or args.device is None,
+        sample_rate=args.samplerate,
+        blocksize=args.blocksize,
+        channels=args.channels,
+    )
+    run_realtime(
+        capture,
+        _config(args, timeline=bool(args.timeline or args.jsonl)),
+        duration=args.duration,
+        jsonl_path=args.jsonl,
+        report_path=args.report,
+        plain=args.plain,
+        pretty=args.pretty,
+        refresh_hz=args.refresh,
+    )
+    return 0
+
+
+def cmd_file(args: argparse.Namespace) -> int:
+    path = Path(args.path)
+    if not path.is_file():
+        print(f"Error: File not found: {path}", file=sys.stderr)
+        print('  mscope file "song.flac"', file=sys.stderr)
+        return 2
+    if args.dry_run:
+        reader = open_audio(path)
+        try:
+            info = reader.info.to_dict()
+        finally:
+            reader.close()
+        print("dry_run: true")
+        for key in ("path", "decoder", "sample_rate", "channels", "frames", "duration_seconds", "subtype", "bit_depth", "sha256"):
+            print(f"{key}: {info.get(key)}")
+        return 0
+    report = analyze_file(path, _config(args, timeline=bool(args.timeline)))
+    if args.json == "-":
+        sys.stdout.write(dumps(report))
+        sys.stderr.write(plain_report(report))
+        return 0
+    if args.json:
+        write_json(args.json, report)
+        report["report_path"] = str(args.json)
+    _emit_report(report, args.plain, args.pretty)
+    if report.get("report_path"):
+        print(f"report: {report['report_path']}")
+    return 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    root = Path(args.path)
+    if not root.is_dir():
+        print(f"Error: Folder not found: {root}", file=sys.stderr)
+        print('  mscope batch "D:\\Music\\Test Set"', file=sys.stderr)
+        return 2
+    root = root.resolve()
+    if args.workers is not None and args.workers < 1:
+        print("Error: --workers must be at least 1.", file=sys.stderr)
+        print('  mscope batch "D:\\Music\\Test Set" --workers 4', file=sys.stderr)
+        return 2
+    workers = args.workers or min(4, os.cpu_count() or 1)
+    config = _config(args, timeline=bool(args.timeline))
+    report_dir = Path(args.report_dir) if args.report_dir else root / "mscope-reports"
+    files = discover_files(root, args.recursive, args.include, args.exclude)
+    if not files:
+        print("Error: no audio files matched.", file=sys.stderr)
+        print(f'  mscope batch "{root}" --include "{args.include}"', file=sys.stderr)
+        return 3
+    summary_path = Path(args.summary) if args.summary else report_dir / "mscope-summary.json"
+    if args.dry_run:
+        print("dry_run: true")
+        print(f"files: {len(files)}")
+        print(f"report_dir: {report_dir}")
+        print(f"summary: {summary_path}")
+        for audio in files:
+            print(f"file: {audio}")
+            print(f"report: {report_path_for(root.resolve(), audio, report_dir)}")
+        return 0
+    if not args.quiet:
+        print(f"files: {len(files)}", file=sys.stderr)
+    batch = run_batch(
+        root,
+        config,
+        recursive=args.recursive,
+        include=args.include,
+        exclude=args.exclude,
+        workers=workers,
+        report_dir=report_dir,
+        resume=args.resume,
+        overwrite=args.overwrite,
+    )
+    if not args.quiet:
+        for result in batch["results"]:
+            if result.get("ok"):
+                skipped = " skipped" if result.get("skipped") else ""
+                print(
+                    f"ok {result.get('relative_path')} mid={result.get('mid_percent')}{skipped}",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"FAIL {result.get('relative_path')}: {result.get('error')}", file=sys.stderr)
+    summary = build_summary(batch, config)
+    write_json(summary_path, summary)
+    counts = summary["counts"]
+    print(f"total_files: {counts['total_files']}")
+    print(f"successful_files: {counts['successful_files']}")
+    print(f"failed_files: {counts['failed_files']}")
+    print(f"total_duration_seconds: {counts['total_duration_seconds']:.3f}")
+    print(f"summary: {summary_path}")
+    return 1 if counts["failed_files"] else 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    left_path = Path(args.left)
+    right_path = Path(args.right)
+    for path in (left_path, right_path):
+        if not path.is_file():
+            print(f"Error: Report not found: {path}", file=sys.stderr)
+            print("  mscope compare track-a.json track-b.json", file=sys.stderr)
+            return 2
+    diff = compare_reports(read_json(left_path), read_json(right_path))
+    if args.json == "-":
+        sys.stdout.write(dumps(diff))
+        return 0
+    if args.json:
+        write_json(args.json, diff)
+    if args.plain or not sys.stdout.isatty():
+        print(f"a: {diff['a']['path']}")
+        print(f"b: {diff['b']['path']}")
+        for row in diff["rows"]:
+            if row["a"] is None and row["b"] is None:
+                continue
+            delta = "null" if row["delta"] is None else f"{row['delta']:+.6f}"
+            print(f"{row['metric']}\t{row['a']}\t{row['b']}\t{delta}")
+    else:
+        from rich.console import Console
+
+        Console().print(compare_table(diff))
+        print("EXPERIMENTAL index deltas are not a standardized audio metric.")
+    if args.json and args.json != "-":
+        print(f"report: {args.json}")
+    return 0
+
+
+def _config(args: argparse.Namespace, timeline: bool) -> AnalysisConfig:
+    thresholds = Thresholds()
+    for item in args.threshold:
+        if "=" not in item:
+            raise ValueError(f"Threshold '{item}' must look like lf-side-percent=5")
+        name, raw = item.split("=", 1)
+        thresholds = thresholds.replace_named(name, float(raw))
+    return AnalysisConfig(
+        bands=parse_band_list(args.bands) if args.bands else DEFAULT_BANDS,
+        bass_cutoffs_hz=parse_cutoffs(args.bass_cutoffs) if args.bass_cutoffs else (120.0, 250.0, 500.0),
+        fft_size=args.fft_size,
+        hop_size=args.hop_size,
+        window=args.window,
+        timeline_seconds=args.timeline_seconds,
+        include_timeline=timeline,
+        silence_dbfs=args.silence_dbfs,
+        clip_threshold=args.clip_threshold,
+        true_peak=bool(args.true_peak),
+        lufs=not args.no_lufs,
+        experimental_index=not args.no_experimental,
+        thresholds=thresholds,
+    )
+
+
+def _latency(value: str | None):
+    if value is None:
+        return None
+    if value.lower() in {"low", "high"}:
+        return value.lower()
+    return float(value)
+
+
+def _require_positive(flag: str, value: int) -> None:
+    if value < 1:
+        raise ValueError(f"{flag} must be a positive integer. mscope live --device 3 --blocksize 1024")
+
+
+def _emit_report(report: dict, plain: bool, pretty: bool) -> None:
+    use_rich = pretty or (not plain and sys.stdout.isatty())
+    if use_rich:
+        from rich.console import Console
+
+        Console().print(file_panel(report))
+    text = plain_report(report)
+    sys.stdout.write(text)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

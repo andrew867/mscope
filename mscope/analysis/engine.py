@@ -1,0 +1,420 @@
+"""Streaming analyzer shared by file and realtime modes.
+
+The audio callback never calls this object. A worker pushes blocks that have
+already left the capture thread.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import numpy as np
+
+from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
+from mscope.analysis.flags import evaluate_flags
+from mscope.dsp.correlation import correlation, series_stats
+from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
+from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
+from mscope.dsp.numbers import amplitude_dbfs, db_to_amplitude, mean_square_dbfs
+from mscope.dsp.phase import anti_phase_duration, minimum_correlation
+from mscope.dsp.spectrum import WelchAccumulator, measure_band, side_distribution
+from mscope.dsp.windows import BlockSeries
+from mscope.models.config import AnalysisConfig
+from mscope.models.metrics import DEFINITIONS, experimental_index
+
+
+class StreamingAnalyzer:
+    def __init__(self, config: AnalysisConfig, sample_rate: int, channels_in: int = 2) -> None:
+        if sample_rate <= 0:
+            raise ValueError("Sample rate must be positive")
+        self.config = config
+        self.sample_rate = int(sample_rate)
+        self.channels_in = int(channels_in)
+        self.channel_mode = "stereo"
+        self.energy = EnergyAccumulator(db_to_amplitude(config.silence_dbfs), config.clip_threshold)
+        self.welch = WelchAccumulator(
+            self.sample_rate,
+            config.fft_size,
+            config.fft_size - config.resolved_hop,
+            config.window,
+        )
+        self._correlation = BlockSeries(self.sample_rate, config.timeline_seconds)
+        self._short_correlation = BlockSeries(self.sample_rate, config.short_correlation_seconds)
+        self._rms_short = BlockSeries(self.sample_rate, config.rms_short_seconds)
+        self._rms_long = BlockSeries(self.sample_rate, config.rms_long_seconds)
+        self._timeline = BlockSeries(self.sample_rate, config.timeline_seconds) if config.include_timeline else None
+        self._timeline_cursor = 0
+        self.loudness = LoudnessMeter(self.sample_rate) if config.lufs else None
+        self.true_peak = TruePeakTracker(config.true_peak_oversample) if config.true_peak else None
+        self._closed = False
+
+    def process(self, left: np.ndarray, right: np.ndarray) -> None:
+        if self._closed:
+            raise RuntimeError("Analyzer is already finalized")
+        if left.shape != right.shape:
+            raise ValueError("Left and right must have the same number of samples")
+        self.energy.push(left, right)
+        self.welch.push(left, right)
+        self._correlation.push(left, right, _correlation_record)
+        self._short_correlation.push(left, right, _correlation_record)
+        self._rms_short.push(left, right, _rms_record)
+        self._rms_long.push(left, right, _rms_record)
+        if self._timeline is not None:
+            self._timeline.push(left, right, lambda l, r, duration: _timeline_record(l, r, duration, self.config))
+        if self.loudness is not None:
+            self.loudness.push(left, right)
+        if self.true_peak is not None:
+            self.true_peak.push(left, right)
+
+    def drain_timeline(self) -> list[dict]:
+        if self._timeline is None:
+            return []
+        _stamp(self._timeline.records)
+        fresh = [dict(record) for record in self._timeline.records[self._timeline_cursor :]]
+        self._timeline_cursor = len(self._timeline.records)
+        return fresh
+
+    @property
+    def analyzed_samples(self) -> int:
+        return self.energy.n
+
+    @property
+    def elapsed_seconds(self) -> float:
+        return self.energy.n / self.sample_rate
+
+    def build_report(self, source: dict) -> dict:
+        self._close()
+        metrics = stereo_metrics(self.energy)
+        spectra = self.welch.spectra()
+        detail = _measure_bands(spectra, self.config.bands) if spectra is not None else []
+        hypothesis = _measure_bands(spectra, self.config.hypothesis_bands) if spectra is not None else []
+        bass = _bass(spectra, self.config.bass_cutoffs_hz) if spectra is not None else []
+        core = _measure_bands(spectra, self.config.core_bands) if spectra is not None else []
+        distribution = side_distribution(spectra, detail) if spectra is not None else {
+            "denominator": "sum of one-sided Side power-spectrum bins",
+            "total_side_energy": None,
+            "items": [],
+            "out_of_band_percent": None,
+        }
+        metrics["correlation"] = None if metrics["silent"] else _global_correlation(self.energy)
+        correlation_stats = series_stats([record["correlation"] for record in self._correlation.records])
+        anti_seconds, anti_percent = anti_phase_duration(
+            self._short_correlation.records,
+            self.config.thresholds.anti_phase_window_correlation,
+        )
+        phase = {
+            "window_seconds": self.config.timeline_seconds,
+            "correlation": {
+                "mean": correlation_stats["mean"],
+                "median": correlation_stats["median"],
+                "minimum": correlation_stats["minimum"],
+                "maximum": correlation_stats["maximum"],
+                "p5": correlation_stats["p5"],
+                "p95": correlation_stats["p95"],
+                "percent_windows_below_zero": correlation_stats["percent_below_zero"],
+                "window_count": len(self._correlation.records),
+                "defined_window_count": correlation_stats["defined"],
+            },
+            "short_window_seconds": self.config.short_correlation_seconds,
+            "minimum_short_window_correlation": minimum_correlation(self._short_correlation.records),
+            "anti_phase_threshold": self.config.thresholds.anti_phase_window_correlation,
+            "anti_phase_duration_seconds": anti_seconds,
+            "anti_phase_duration_percent": anti_percent,
+            "negative_correlation_window_percent": correlation_stats["percent_below_zero"],
+            "frequency_coherence": [
+                {
+                    "name": band["name"],
+                    "low_hz": band["low_hz"],
+                    "high_hz": band["high_hz"],
+                    "coherence": band["coherence"],
+                }
+                for band in detail
+            ],
+            "cross_spectrum_phase_deg": [
+                {
+                    "name": band["name"],
+                    "low_hz": band["low_hz"],
+                    "high_hz": band["high_hz"],
+                    "phase_deg": band["phase_deg"],
+                    "definition": "angle(FFT(L) * conj(FFT(R))); positive means left leads right",
+                }
+                for band in detail
+            ],
+        }
+        flags = evaluate_flags(
+            silent=bool(metrics["silent"]),
+            channel_mode=self.channel_mode,
+            global_correlation=metrics["correlation"],
+            dc_left=metrics["dc_left"],
+            dc_right=metrics["dc_right"],
+            clip_count=int(metrics["clip_count"]),
+            identity_ok=bool(metrics["identity_ok"]),
+            bass=bass,
+            core=core,
+            hypothesis=hypothesis,
+            phase=phase,
+            thresholds=self.config.thresholds,
+            spectrum_padded=bool(spectra and spectra.padded),
+            spectrum_missing=spectra is None,
+        )
+        timeline = None
+        if self._timeline is not None:
+            _stamp(self._timeline.records)
+            timeline = [_public_timeline(record) for record in self._timeline.records]
+        source_out = dict(source)
+        source_out["sample_rate"] = self.sample_rate
+        source_out["channels"] = self.channels_in
+        source_out["analyzed_sample_count"] = self.energy.n
+        source_out["duration_seconds"] = self.elapsed_seconds
+        source_out["channel_mode"] = self.channel_mode
+        index = None
+        if self.config.experimental_index:
+            index = experimental_index(
+                _metric(bass, 250.0, "mid_percent"),
+                _named_metric(core, "core", "mono_retention_percent"),
+                _named_metric(core, "presence", "mono_retention_percent"),
+                phase["negative_correlation_window_percent"],
+                _metric(bass, 120.0, "side_percent"),
+            )
+        configuration = self.config.to_dict()
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "analyzer": {"name": ANALYZER_NAME, "version": __version__},
+            "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "definitions": DEFINITIONS,
+            "source": source_out,
+            "analysis": _analysis_section(metrics),
+            "bands": {
+                "fft_size": self.config.fft_size,
+                "hop_size": self.config.resolved_hop,
+                "window": self.config.window,
+                "detrend": False,
+                "scaling": "spectrum",
+                "segments": 0 if spectra is None else spectra.segments,
+                "resolution_hz": None if spectra is None else spectra.resolution_hz,
+                "padded": bool(spectra and spectra.padded),
+                "items": detail,
+            },
+            "hypothesis_bands": hypothesis,
+            "bass_coherence": bass,
+            "core_stability": core,
+            "side_distribution": distribution,
+            "dynamics": _dynamics(self, metrics),
+            "phase": phase,
+            "experimental_mono_translation_index": index,
+            "timeline": timeline,
+            "flags": flags,
+            "warnings": [flag for flag in flags if flag["severity"] == "warning"],
+            "configuration": configuration,
+            "configuration_hash": self.config.hash(),
+        }
+
+    def _close(self) -> None:
+        if self._closed:
+            return
+        fraction = self.config.partial_window_fraction
+        self.welch.finish()
+        self._correlation.finish(_correlation_record, fraction)
+        self._short_correlation.finish(_correlation_record, fraction)
+        self._rms_short.finish(_rms_record, fraction)
+        self._rms_long.finish(_rms_record, fraction)
+        if self._timeline is not None:
+            self._timeline.finish(lambda l, r, duration: _timeline_record(l, r, duration, self.config), fraction)
+        if self.true_peak is not None:
+            self.true_peak.finish()
+        self._closed = True
+
+
+def _correlation_record(left: np.ndarray, right: np.ndarray, duration: float) -> dict:
+    return {"correlation": correlation(left, right), "duration": duration}
+
+
+def _rms_record(left: np.ndarray, right: np.ndarray, duration: float) -> dict:
+    count = int(left.shape[0])
+    mean_square = 0.5 * (float(np.dot(left, left)) + float(np.dot(right, right))) / count
+    peak = max(float(np.max(np.abs(left))), float(np.max(np.abs(right))))
+    return {
+        "duration": duration,
+        "rms_dbfs": mean_square_dbfs(mean_square),
+        "peak_dbfs": amplitude_dbfs(peak),
+    }
+
+
+def _timeline_record(left: np.ndarray, right: np.ndarray, duration: float, config: AnalysisConfig) -> dict:
+    accumulator = EnergyAccumulator(db_to_amplitude(config.silence_dbfs), config.clip_threshold)
+    accumulator.push(left, right)
+    metrics = stereo_metrics(accumulator)
+    global_correlation = None if metrics["silent"] else _global_correlation(accumulator)
+    sample_rate = int(round(left.shape[0] / duration)) if duration else config.fft_size
+    welch = WelchAccumulator(max(sample_rate, 1), config.fft_size, config.fft_size - config.resolved_hop, config.window)
+    welch.push(left, right)
+    welch.finish()
+    spectra = welch.spectra()
+    bands = []
+    if spectra is not None:
+        for band in config.bands:
+            item = measure_band(spectra, band.name, band.low_hz, band.high_hz, band.label)
+            bands.append(
+                {
+                    "name": item["name"],
+                    "low_hz": item["low_hz"],
+                    "high_hz": item["high_hz"],
+                    "mid_percent": item["mid_percent"],
+                    "side_percent": item["side_percent"],
+                    "mono_retention_percent": item["mono_retention_percent"],
+                    "correlation": item["correlation"],
+                    "side_mid_db": item["side_mid_db"],
+                }
+            )
+    peak = max(float(np.max(np.abs(left))), float(np.max(np.abs(right)))) if left.size else 0.0
+    return {
+        "duration": duration,
+        "mid_percent": metrics["mid_percent"],
+        "side_percent": metrics["side_percent"],
+        "side_mid_db": metrics["side_mid_db"],
+        "sm_db": metrics["side_mid_db"],
+        "correlation": global_correlation,
+        "rms_dbfs": metrics["stereo_rms_dbfs"],
+        "peak_dbfs": amplitude_dbfs(peak) if left.size else None,
+        "bands": bands,
+    }
+
+
+def _stamp(records: list[dict]) -> None:
+    cursor = 0.0
+    for record in records:
+        duration = float(record["duration"])
+        record["start"] = cursor
+        cursor += duration
+        record["timestamp"] = cursor
+
+
+def _public_timeline(record: dict) -> dict:
+    return {
+        "timestamp": record["timestamp"],
+        "start": record["start"],
+        "duration": record["duration"],
+        "mid_percent": record["mid_percent"],
+        "side_percent": record["side_percent"],
+        "side_mid_db": record["side_mid_db"],
+        "sm_db": record["sm_db"],
+        "correlation": record["correlation"],
+        "rms_dbfs": record["rms_dbfs"],
+        "peak_dbfs": record["peak_dbfs"],
+        "bands": record["bands"],
+    }
+
+
+def _measure_bands(spectra, bands) -> list[dict]:
+    return [measure_band(spectra, band.name, band.low_hz, band.high_hz, band.label) for band in bands]
+
+
+def _bass(spectra, cutoffs: tuple[float, ...]) -> list[dict]:
+    rows = []
+    for cutoff in cutoffs:
+        item = measure_band(spectra, f"below_{cutoff:g}", 0.0, float(cutoff), f"<{cutoff:g} Hz")
+        rows.append(item)
+    return rows
+
+
+def _global_correlation(accumulator: EnergyAccumulator) -> float | None:
+    from mscope.dsp.correlation import correlation_from_sums
+
+    return correlation_from_sums(accumulator.sum_lr, accumulator.sum_sq_l, accumulator.sum_sq_r)
+
+
+def _analysis_section(metrics: dict) -> dict:
+    return {
+        "mid_percent": metrics["mid_percent"],
+        "side_percent": metrics["side_percent"],
+        "side_mid_db": metrics["side_mid_db"],
+        "correlation": metrics["correlation"],
+        "mono_retention_percent": metrics["mono_retention_percent"],
+        "balance_db": metrics["balance_db"],
+        "left_rms_dbfs": metrics["left_rms_dbfs"],
+        "right_rms_dbfs": metrics["right_rms_dbfs"],
+        "mid_rms_dbfs": metrics["mid_rms_dbfs"],
+        "side_rms_dbfs": metrics["side_rms_dbfs"],
+        "sum_rms_dbfs": metrics["sum_rms_dbfs"],
+        "diff_rms_dbfs": metrics["diff_rms_dbfs"],
+        "stereo_rms_dbfs": metrics["stereo_rms_dbfs"],
+        "left_peak_dbfs": metrics["left_peak_dbfs"],
+        "right_peak_dbfs": metrics["right_peak_dbfs"],
+        "mid_peak_dbfs": metrics["mid_peak_dbfs"],
+        "side_peak_dbfs": metrics["side_peak_dbfs"],
+        "sample_peak_dbfs": metrics["sample_peak_dbfs"],
+        "left_crest_factor_db": crest_db(metrics["left_peak"] or 0.0, metrics["energy_left"]),
+        "right_crest_factor_db": crest_db(metrics["right_peak"] or 0.0, metrics["energy_right"]),
+        "crest_factor_db": metrics["crest_factor_db"],
+        "dc_offset": {"left": metrics["dc_left"], "right": metrics["dc_right"]},
+        "clip_count": metrics["clip_count"],
+        "silence_percent": metrics["silence_percent"],
+        "energy": {
+            "left": metrics["energy_left"],
+            "right": metrics["energy_right"],
+            "mid": metrics["energy_mid"],
+            "side": metrics["energy_side"],
+            "sum": metrics["energy_sum"],
+            "diff": metrics["energy_diff"],
+            "identity_error": metrics["identity_error"],
+            "identity_ok": metrics["identity_ok"],
+            "note": "sum and diff are raw L+R and L-R. mid and side are normalized by 1/2.",
+        },
+    }
+
+
+def _dynamics(analyzer: StreamingAnalyzer, metrics: dict) -> dict:
+    loudness = analyzer.loudness.summary() if analyzer.loudness is not None else {
+        "enabled": False,
+        "integrated_lufs": None,
+        "momentary_lufs_max": None,
+        "short_term_lufs_max": None,
+        "note": "Loudness module disabled.",
+    }
+    true_peak = None
+    method = None
+    if analyzer.true_peak is not None:
+        true_peak = analyzer.true_peak.dbtp()
+        method = f"resample_poly_{analyzer.config.true_peak_oversample}x_estimate"
+    return {
+        "sample_rms_dbfs": metrics["stereo_rms_dbfs"],
+        "sample_peak_dbfs": metrics["sample_peak_dbfs"],
+        "crest_factor_db": metrics["crest_factor_db"],
+        "short_window_seconds": analyzer.config.rms_short_seconds,
+        "short_window_rms_dbfs": _window_stats(analyzer._rms_short.records),
+        "long_window_seconds": analyzer.config.rms_long_seconds,
+        "long_window_rms_dbfs": _window_stats(analyzer._rms_long.records),
+        "lufs": loudness,
+        "true_peak_dbtp": true_peak,
+        "true_peak_method": method,
+        "note": "Dynamics and loudness are separate from Mid/Side energy. Mid percent is not loudness retention.",
+    }
+
+
+def _window_stats(records: list[dict]) -> dict:
+    values = [float(record["rms_dbfs"]) for record in records if record.get("rms_dbfs") is not None]
+    if not values:
+        return {"count": 0, "mean": None, "minimum": None, "maximum": None}
+    array = np.asarray(values, dtype=np.float64)
+    return {
+        "count": int(array.size),
+        "mean": float(np.mean(array)),
+        "minimum": float(np.min(array)),
+        "maximum": float(np.max(array)),
+    }
+
+
+def _metric(rows: list[dict], cutoff: float, key: str) -> float | None:
+    for row in rows:
+        if row.get("high_hz") == cutoff and row.get("low_hz") == 0:
+            value = row.get(key)
+            return None if value is None else float(value)
+    return None
+
+
+def _named_metric(rows: list[dict], name: str, key: str) -> float | None:
+    for row in rows:
+        if row.get("name") == name:
+            value = row.get(key)
+            return None if value is None else float(value)
+    return None

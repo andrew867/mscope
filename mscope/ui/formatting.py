@@ -1,0 +1,111 @@
+"""Number and band formatting shared by the live view and plain output."""
+
+from __future__ import annotations
+
+
+def num(value, digits: int = 2) -> str:
+    if value is None:
+        return "null"
+    return f"{float(value):.{digits}f}"
+
+
+def signed(value, digits: int = 2, suffix: str = "") -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):+.{digits}f}{suffix}"
+
+
+def plain_number(value, digits: int = 2) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):.{digits}f}"
+
+
+def hz(value: float) -> str:
+    if value >= 1000:
+        scaled = value / 1000.0
+        text = f"{scaled:.3f}".rstrip("0").rstrip(".")
+        return f"{text}k"
+    return f"{value:.0f}" if float(value).is_integer() else f"{value:g}"
+
+
+def band_span(low_hz: float, high_hz: float) -> str:
+    if low_hz <= 0:
+        return f"<{hz(high_hz)}"
+    return f"{hz(low_hz)}-{hz(high_hz)}"
+
+
+def bar(percent: float | None, width: int = 32) -> str:
+    if percent is None:
+        filled = 0
+    else:
+        filled = int(round(width * max(0.0, min(100.0, float(percent))) / 100.0))
+    return "█" * filled + "░" * (width - filled)
+
+
+def clock(seconds: float | None) -> str:
+    if seconds is None:
+        return "00:00:00"
+    total = max(0, int(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def plain_report(report: dict) -> str:
+    analysis = report["analysis"]
+    source = report["source"]
+    phase = report.get("phase") or {}
+    core = {item["name"]: item for item in report.get("core_stability") or []}
+    bass = report.get("bass_coherence") or []
+    index = report.get("experimental_mono_translation_index") or {}
+    lines = [
+        f"source: {source.get('path')}",
+        f"decoder: {source.get('decoder')}",
+        f"sha256: {source.get('sha256')}",
+        f"sample_rate: {source.get('sample_rate')}",
+        f"channels: {source.get('channels')}",
+        f"analyzed_sample_count: {source.get('analyzed_sample_count')}",
+        f"duration_seconds: {num(source.get('duration_seconds'), 3)}",
+        f"mid_percent: {num(analysis.get('mid_percent'))}",
+        f"side_percent: {num(analysis.get('side_percent'))}",
+        f"side_mid_db: {num(analysis.get('side_mid_db'))}",
+        f"correlation: {num(analysis.get('correlation'), 4)}",
+        f"mono_retention_percent: {num(analysis.get('mono_retention_percent'))}",
+        f"balance_db: {num(analysis.get('balance_db'))}",
+        f"crest_factor_db: {num(analysis.get('crest_factor_db'))}",
+        f"stereo_rms_dbfs: {num(analysis.get('stereo_rms_dbfs'))}",
+        f"sample_peak_dbfs: {num(analysis.get('sample_peak_dbfs'))}",
+        f"clip_count: {analysis.get('clip_count')}",
+        f"silence_percent: {num(analysis.get('silence_percent'))}",
+        f"configuration_hash: {report.get('configuration_hash')}",
+        "mono_retention_note: energy fraction retained by an L+R fold, not perceptual loudness",
+    ]
+    for item in bass:
+        lines.append(f"bass_{hz(item['high_hz'])}_mid_percent: {num(item.get('mid_percent'))}")
+    if "core" in core:
+        lines.append(f"core_retention_percent: {num(core['core'].get('mono_retention_percent'))}")
+    if "presence" in core:
+        lines.append(f"presence_retention_percent: {num(core['presence'].get('mono_retention_percent'))}")
+    lines.append(
+        f"negative_correlation_window_percent: {num(phase.get('negative_correlation_window_percent'))}"
+    )
+    if index:
+        lines.append(f"experimental_index: {num(index.get('value'))}")
+        lines.append(f"experimental_notice: {index.get('notice')}")
+    warning_codes = [item.get("code") for item in report.get("warnings") or []]
+    lines.append("warnings: " + (", ".join(warning_codes) if warning_codes else "0"))
+    return "\n".join(lines) + "\n"
+
+
+def plain_live(state: dict) -> str:
+    return (
+        f"t={num(state.get('elapsed'), 1)} "
+        f"mid={num(state.get('mid_percent'))} "
+        f"side={num(state.get('side_percent'))} "
+        f"sm_db={num(state.get('side_mid_db'))} "
+        f"corr_i={num(state.get('correlation_instant'), 3)} "
+        f"corr_r={num(state.get('correlation_rolling'), 3)} "
+        f"rms={num(state.get('stereo_rms_dbfs'))} "
+        f"status={state.get('status')}"
+    )

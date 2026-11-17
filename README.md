@@ -1,0 +1,100 @@
+# MScope
+
+MScope is a local stereo translation and Mid/Side analyzer. It measures how much of a stereo signal lives in the coherent Mid component, where the Side component sits in the spectrum, and how much energy a conventional L+R mono fold keeps.
+
+It is an analyzer only. It does not modify source audio, normalize it, or recommend mastering moves.
+
+## Install
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+File analysis needs [libsndfile](https://libsndfile.github.io/libsndfile/) (the `soundfile` package). Formats libsndfile cannot open fall back to `ffmpeg` when it is on `PATH`. Live capture needs PortAudio. Windows loopback needs the optional extra:
+
+```bash
+pip install -e ".[winloopback]"
+```
+
+WASAPI loopback is only available on Windows. Everywhere else, capture a device with `mscope live`.
+
+## Commands
+
+```text
+mscope version
+mscope schema
+mscope devices
+mscope live --device 3
+mscope loopback --device "Speakers"
+mscope file "song.flac"
+mscope file "song.flac" --timeline --json song.analysis.json
+mscope batch "D:\Music\Test Set" --recursive --workers 4
+mscope compare track-a.json track-b.json
+```
+
+`mscope file --json -` writes the report to stdout and the plain summary to stderr. Add `--plain` for a key-value summary with no Rich panel. `--dry-run` probes a file or lists a batch without analyzing.
+
+Batch failures are recorded and do not stop the rest of the folder. The folder summary is `mscope-summary.json`. Run the same batch with `--resume` to skip reports that already match the current configuration.
+
+## What the numbers mean
+
+For each sample, `M = (L + R) / 2` and `S = (L - R) / 2`. Raw sum and difference are reported separately because their energy is four times the normalized Mid and Side energy.
+
+Energy is the mean square, `E_X = mean(X²)`.
+
+```text
+Mid %  = 100 * E_M / (E_M + E_S)
+Side % = 100 * E_S / (E_M + E_S)
+S/M dB = 10 log10(E_S / E_M)
+```
+
+Mono retention is that same Mid fraction, globally and in every band. It is the share of stereo energy that survives an L+R fold. It is not perceptual loudness, and it is not LUFS.
+
+Correlation is `sum(L·R) / sqrt(sum(L²) sum(R²))`, without removing the mean. `+1` is identical polarity, `0` is decorrelated, and `-1` is equal and opposite.
+
+Default bands are sub, bass, low-mid, mid, presence, brilliance, and air, from 20 Hz to 20 kHz. A band quieter than -60 dB relative to the full spectrum is left empty so FFT leakage is not reported as a musical band. Bass coherence is reported below 120, 250, and 500 Hz. Core-band retention (250 Hz–2 kHz and 500 Hz–4 kHz) and presence-band retention (2–6 kHz) describe spectral regions. They do not detect vocals.
+
+Flags such as `STRONG ANTI-PHASE CONTENT` and `LOW-FREQUENCY SIDE ENERGY` use thresholds stored in the report. Change one with `--threshold lf-side-percent=5`.
+
+Loudness, when enabled, is ITU-R BS.1770-style K-weighted LUFS. It stays in the dynamics section so it cannot be confused with Mid energy.
+
+## Experimental index
+
+The mono translation index is optional and labeled:
+
+```text
+EXPERIMENTAL — NOT A STANDARDIZED AUDIO METRIC
+```
+
+Formula version `0.1.0` mixes bass, core, and presence retention with penalties for negative correlation and low-frequency Side energy. It does not penalize energy above 6 kHz, so a file can score 100 and still raise `HIGH HF MONO LOSS`. The weights are provisional and are expected to change after listening tests. The raw measurements remain the result that matters. Disable the index with `--no-experimental`.
+
+## Realtime path
+
+```text
+capture callback → bounded ring buffer → DSP worker → snapshot → terminal
+```
+
+The callback only copies samples into the ring. FFT, JSON, and Rich rendering run elsewhere. The display refreshes at 4–10 Hz and is not the analysis hop. The analysis hop is 100 ms. Instant correlation uses about 400 ms; the rolling figure uses about 3 seconds. `--duration` stops on analyzed audio time, quantized to that hop.
+
+## Reports
+
+Every report includes schema version `1.0`, the MScope version, the configuration, a SHA-256 of that configuration, the source SHA-256, sample rate, analyzed sample count, and the decoder name. Numbers are never `NaN` or `Infinity`. Missing values are JSON `null`.
+
+The same file and the same configuration produce numerically equivalent measurements. `analyzed_at` is the only field that changes between repeats.
+
+## Layout
+
+```text
+mscope/
+  cli/        commands
+  capture/    sounddevice and WASAPI loopback
+  decode/     soundfile, then ffmpeg
+  dsp/        matrix, energy, correlation, spectrum, phase, loudness
+  analysis/   file, batch, realtime, aggregate
+  reports/    schema and JSON
+  ui/         Rich live view and plain text
+```
+
+Capture, decoding, DSP, reports, and the terminal stay separate so a native WASAPI backend can replace PyAudioWPatch without touching the measurements.
