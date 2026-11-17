@@ -92,9 +92,26 @@ S/M dB = 10 log10(E_S / E_M)
 
 Mono retention is that same Mid fraction, globally and in every band. It is the share of stereo energy that survives an L+R fold. It is not perceptual loudness, and it is not LUFS.
 
-Correlation is `sum(L·R) / sqrt(sum(L²) sum(R²))`, without removing the mean. `+1` is identical polarity, `0` is decorrelated, and `-1` is equal and opposite.
+Correlation is `sum(L·R) / sqrt(sum(L²) sum(R²))`, without removing the mean. `+1` is identical polarity, `0` is decorrelated, and `-1` is equal and opposite. If either channel has no energy, correlation is null. A hard-left signal is that case: it is not given a fake coefficient, and it is not called phase cancellation just because it has Side energy.
 
-Default bands are sub, bass, low-mid, mid, presence, brilliance, and air, from 20 Hz to 20 kHz. A band quieter than -60 dB relative to the full spectrum is left empty so FFT leakage is not reported as a musical band. Bass coherence is reported below 120, 250, and 500 Hz. Core-band retention (250 Hz–2 kHz and 500 Hz–4 kHz) and presence-band retention (2–6 kHz) describe spectral regions. They do not detect vocals.
+```text
+stereo energy     = (E_L + E_R) / 2 = E_M + E_S
+RMS dBFS          = 10 log10(mean(x²))
+peak dBFS         = 20 log10(max(|x|))
+stereo peak dBFS  = 20 log10(max(max(|L|), max(|R|)))
+crest factor dB   = stereo peak dBFS − stereo RMS dBFS
+mono energy delta = 10 log10(E_M / stereo energy) = 10 log10(Mid% / 100)
+```
+
+Mono energy delta is the gap between the stereo energy and the Mid component. It is not the electrical gain of a raw `L+R` sum. `100%` Mid is `0 dB`, `90%` is about `-0.46 dB`, `80%` is about `-0.97 dB`, and `50%` is about `-3.01 dB`. A silent measurement is JSON `null` and the live screen shows `-inf`. An undefined ratio, such as correlation with one channel at zero, stays null and the screen shows `—`.
+
+`stereo_peak_dbfs` is the same number as the existing `sample_peak_dbfs`.
+
+Absolute band RMS, peak, energy, crest, relative level, and mono energy delta are measured on a 4th-order Butterworth bandpass of every sample in the measurement. Mid percent, Side percent, correlation, coherence, and phase stay on the Welch spectrum, so their formulas are unchanged. Relative band level is band stereo RMS minus full-band stereo RMS over those same samples. The filters are not a perfect split of the spectrum, so there is no "percent of the spectrum" field.
+
+A `50%` Mid result at `-48 dBFS` is not the same event as `50%` Mid at `-18 dBFS`. The percentage says how the energy is split. The RMS says how much energy there is. Side energy by itself also does not say why the width exists: a hard-panned instrument, two decorrelated mics, and an inverted polarity all make Side energy for different reasons. These are engineering measurements, not a judgement of the mix.
+
+Default bands are sub, bass, low-mid, mid, presence, brilliance, and air, from 20 Hz to 20 kHz. A band quieter than -60 dB relative to the full spectrum is left empty in the spectral Mid/Side percentages so FFT leakage is not reported as a musical band. Its absolute RMS is still reported. Bass coherence is reported below 120, 250, and 500 Hz. Core-band retention (250 Hz–2 kHz and 500 Hz–4 kHz) and presence-band retention (2–6 kHz) describe spectral regions. They do not detect vocals.
 
 Flags such as `STRONG ANTI-PHASE CONTENT` and `LOW-FREQUENCY SIDE ENERGY` use thresholds stored in the report. Change one with `--threshold lf-side-percent=5`.
 
@@ -114,9 +131,38 @@ Formula version `0.1.0` mixes bass, core, and presence retention with penalties 
 
 ```text
 capture callback → bounded ring buffer → DSP worker → snapshot → terminal
+                                      \
+                                       immutable interval → bounded queue → writer thread → metrics.jsonl
 ```
 
-The callback only copies samples into the ring. FFT, JSON, and Rich rendering run elsewhere. The display refreshes at 4–10 Hz and is not the analysis hop. The analysis hop is 100 ms. Instant correlation uses about 400 ms; the rolling figure uses about 3 seconds. `--duration` stops on analyzed audio time, quantized to that hop.
+The callback only copies samples into the ring. FFT, levels, JSON, and Rich rendering run elsewhere. The display refreshes at 4–10 Hz and is not the analysis hop. The analysis hop is 100 ms. Instant correlation uses about 400 ms; the rolling figure uses about 3 seconds. `--duration` stops on analyzed audio time, quantized to that hop.
+
+The band table adds stereo RMS, stereo peak, and mono energy delta when the terminal is at least 88 columns. A narrower terminal keeps the compact Mid / Side / mono-retention / correlation table. Audio buffer overruns and dropped telemetry records are counted separately.
+
+Disk logging is off unless you ask for it. `--log-dir` starts one session folder. `--log-interval` defaults to 1 second. `--label` is free-form text for the session and is not a station lookup.
+
+```text
+mscope loopback --log-dir C:\src\mscope-live --log-interval 1 --label "SXM Classic Vinyl"
+mscope live --device 3 --log-dir ~/mscope-live --label "desk input"
+```
+
+A metrics line has this shape. Extra band fields from the file report are included too.
+
+```json
+{"schema_version":"1.0","type":"metrics","timestamp":"2026-11-17T22:13:27.123Z","elapsed_seconds":84.0,"interval_seconds":1.0,"sample_accounting":{"frames_analyzed_total":4032000,"audio_buffer_overruns_total":0,"telemetry_records_dropped_total":0,"telemetry_write_errors_total":0},"overall":{"mid_percent":86.1,"correlation":0.72,"stereo_rms_dbfs":-15.45,"stereo_peak_dbfs":-3.2,"crest_factor_db":12.25,"mono_energy_delta_db":-0.65},"bands":[{"name":"sub","low_hz":20,"high_hz":80,"stereo_rms_dbfs":-25.2,"stereo_peak_dbfs":-10.1,"relative_band_level_db":-9.8,"mid_percent":89.5,"side_percent":10.5,"mono_energy_delta_db":-0.48,"correlation":0.81}]}
+```
+
+Each session looks like this:
+
+```text
+mscope-live/20261117T221327Z-sxm-classic-vinyl/
+  session.json
+  metrics.jsonl
+```
+
+`session.json` is written at start and updated once at shutdown (`complete`, or `interrupted` after Ctrl-C). `metrics.jsonl` is append-only. Each line is one interval, computed only from the samples in that interval. Cumulative counters (`frames_analyzed_total`, `audio_buffer_overruns_total`, `telemetry_records_dropped_total`, `telemetry_write_errors_total`) are labeled as totals. The on-screen meters stay the 3 second rolling window and are not those one-second lines. On-screen band RMS and peak use that same window: each hop keeps the sums from the continuous band filters and drops hops that have scrolled off. The display does not filter the whole window again.
+
+The DSP thread queues a record with `put_nowait`. The writer thread appends the line and flushes it. It does not `fsync` every record. If the queue is full, the record is dropped and the drop counter increments. Capture and analysis do not wait on the disk. Ctrl-C still stops the session, flushes the queued lines, and records `interrupted`. A writer error is counted on its own and does not change the audio analysis.
 
 ## Reports
 
@@ -133,7 +179,7 @@ mscope/
   cli/        commands
   capture/    sounddevice and WASAPI loopback
   decode/     soundfile, ffmpeg, and embedded tags
-  dsp/        matrix, energy, correlation, spectrum, phase, loudness
+  dsp/        matrix, energy, levels, correlation, spectrum, phase, loudness
   analysis/   file, batch, realtime, aggregate
   reports/    schema and JSON
   ui/         Rich live view and plain text

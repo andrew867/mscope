@@ -21,6 +21,28 @@ DEFINITIONS = {
     "side_mid_db": "10 * log10(E_S / E_M). Null when either energy is zero.",
     "correlation": "sum(L*R) / sqrt(sum(L^2) * sum(R^2)), without mean removal.",
     "identity": "E_L + E_R = 2 * (E_M + E_S)",
+    "stereo_energy": "(E_L + E_R) / 2, which equals E_M + E_S for the normalized matrix.",
+    "rms_dbfs": "10 * log10(mean(x^2)). Null when the mean square is zero. The display shows that null as -inf.",
+    "peak_dbfs": "20 * log10(max(abs(x))). Null when the peak is zero.",
+    "stereo_peak_dbfs": "20 * log10(max(max(abs(L)), max(abs(R)))). Same value as sample_peak_dbfs.",
+    "crest_factor_db": (
+        "stereo_peak_dbfs - stereo_rms_dbfs. The signal is the stereo pair: the peak is the "
+        "louder channel sample, and the RMS is 10 log10((E_L + E_R) / 2)."
+    ),
+    "mono_energy_delta_db": (
+        "10 * log10(E_M / stereo_energy), which is 10 * log10(Mid% / 100) when Mid% comes from "
+        "the same energies. 100% Mid is 0 dB, 50% Mid is about -3.01 dB. Null when Mid energy "
+        "is zero or the signal is silent. This is not the gain of a raw L+R sum."
+    ),
+    "relative_band_level_db": (
+        "Band stereo RMS dBFS minus full-band stereo RMS dBFS over the same samples. "
+        "The Butterworth bands are not a perfect energy partition, so this is not a percent of the spectrum."
+    ),
+    "band_levels": (
+        "Absolute band energies, RMS, and peak are measured on a 4th-order Butterworth "
+        "bandpass of every sample. Mid percent, Side percent, correlation, coherence, and "
+        "phase remain the Welch one-sided spectrum."
+    ),
 }
 
 

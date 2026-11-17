@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
@@ -38,7 +40,7 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
     }
 
 
-def render_dashboard(state: dict) -> RenderableType:
+def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType:
     header = Text.assemble(
         (state.get("header") or "MSCOPE", "bold"),
         "\n",
@@ -72,7 +74,8 @@ def render_dashboard(state: dict) -> RenderableType:
         bar(None if rolling is None else (rolling + 1.0) * 50.0, 28),
     )
     body.add_row(corr_line)
-    bands = band_table(state.get("bands") or [])
+    columns = width if width is not None else shutil.get_terminal_size(fallback=(120, 24)).columns
+    bands = band_table(state.get("bands") or [], width=columns)
     levels = Text(
         "L {l} dBFS   R {r}   M {m}   S {s}\nPEAK {p}   CREST {c}   CLIPS {clips}".format(
             l=plain_number(state.get("left_rms_dbfs"), 1),
@@ -86,13 +89,16 @@ def render_dashboard(state: dict) -> RenderableType:
     )
     notes = _notes(state.get("flags") or [])
     experimental = _experimental(state.get("experimental"))
-    overrun = ""
+    notes_lines = [
+        "Mono retention is the Mid energy fraction of a conventional mono fold, not perceived loudness.",
+        "Band RMS and peak are absolute stereo level. Mid % alone does not say how much energy is there.",
+    ]
     if state.get("overruns"):
-        overrun = f"\nbuffer overruns {state['overruns']}"
-    footer = Text(
-        "Mono retention is the Mid energy fraction of a conventional mono fold, not perceived loudness."
-        + overrun
-    )
+        notes_lines.append(f"buffer overruns {state['overruns']}")
+    if state.get("logging"):
+        notes_lines.append(f"telemetry records dropped {int(state.get('telemetry_dropped') or 0)}")
+        notes_lines.append(f"telemetry write errors {int(state.get('telemetry_errors') or 0)}")
+    footer = Text("\n".join(notes_lines))
     parts = [header, body, bands, levels, notes, footer]
     if experimental is not None:
         parts.append(experimental)
@@ -101,7 +107,7 @@ def render_dashboard(state: dict) -> RenderableType:
 
 def render_text(state: dict, width: int = 100) -> str:
     console = Console(width=width, force_terminal=True, color_system=None, record=True)
-    console.print(render_dashboard(state))
+    console.print(render_dashboard(state, width=width))
     return console.export_text()
 
 

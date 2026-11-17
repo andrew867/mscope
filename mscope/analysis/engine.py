@@ -14,17 +14,25 @@ from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
 from mscope.analysis.flags import evaluate_flags
 from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
+from mscope.dsp.levels import BandLevelTracker, attach_band_levels
 from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
 from mscope.dsp.numbers import amplitude_dbfs, db_to_amplitude, mean_square_dbfs
 from mscope.dsp.phase import anti_phase_duration, minimum_correlation
 from mscope.dsp.spectrum import WelchAccumulator, measure_band, side_distribution
 from mscope.dsp.windows import BlockSeries
-from mscope.models.config import AnalysisConfig
+from mscope.models.config import AnalysisConfig, Band
 from mscope.models.metrics import DEFINITIONS, experimental_index
 
 
 class StreamingAnalyzer:
-    def __init__(self, config: AnalysisConfig, sample_rate: int, channels_in: int = 2) -> None:
+    def __init__(
+        self,
+        config: AnalysisConfig,
+        sample_rate: int,
+        channels_in: int = 2,
+        *,
+        track_levels: bool = True,
+    ) -> None:
         if sample_rate <= 0:
             raise ValueError("Sample rate must be positive")
         self.config = config
@@ -32,6 +40,19 @@ class StreamingAnalyzer:
         self.channels_in = int(channels_in)
         self.channel_mode = "stereo"
         self.energy = EnergyAccumulator(db_to_amplitude(config.silence_dbfs), config.clip_threshold)
+        self.last_level_hop: dict = {}
+        # The rolling live view passes track_levels=False. It reuses hop sums from
+        # the session analyzer instead of filtering the whole window again.
+        self.levels = (
+            BandLevelTracker(
+                self.sample_rate,
+                _level_bands(config),
+                db_to_amplitude(config.silence_dbfs),
+                config.clip_threshold,
+            )
+            if track_levels
+            else None
+        )
         self.welch = WelchAccumulator(
             self.sample_rate,
             config.fft_size,
@@ -54,6 +75,7 @@ class StreamingAnalyzer:
         if left.shape != right.shape:
             raise ValueError("Left and right must have the same number of samples")
         self.energy.push(left, right)
+        self.last_level_hop = {} if self.levels is None else self.levels.push(left, right)
         self.welch.push(left, right)
         self._correlation.push(left, right, _correlation_record)
         self._short_correlation.push(left, right, _correlation_record)
@@ -96,6 +118,9 @@ class StreamingAnalyzer:
             "items": [],
             "out_of_band_percent": None,
         }
+        level_report = {} if self.levels is None else self.levels.report(metrics["stereo_rms_dbfs"])
+        for collection in (detail, hypothesis, bass, core):
+            attach_band_levels(collection, level_report)
         metrics["correlation"] = None if metrics["silent"] else _global_correlation(self.energy)
         correlation_stats = series_stats([record["correlation"] for record in self._correlation.records])
         anti_seconds, anti_percent = anti_phase_duration(
@@ -305,6 +330,13 @@ def _public_timeline(record: dict) -> dict:
     }
 
 
+def _level_bands(config: AnalysisConfig) -> list[Band]:
+    bands = list(config.bands) + list(config.hypothesis_bands) + list(config.core_bands)
+    for cutoff in config.bass_cutoffs_hz:
+        bands.append(Band(f"below_{cutoff:g}", 0.0, float(cutoff), f"<{cutoff:g} Hz"))
+    return bands
+
+
 def _measure_bands(spectra, bands) -> list[dict]:
     return [measure_band(spectra, band.name, band.low_hz, band.high_hz, band.label) for band in bands]
 
@@ -338,6 +370,9 @@ def _analysis_section(metrics: dict) -> dict:
         "sum_rms_dbfs": metrics["sum_rms_dbfs"],
         "diff_rms_dbfs": metrics["diff_rms_dbfs"],
         "stereo_rms_dbfs": metrics["stereo_rms_dbfs"],
+        "stereo_energy": metrics["stereo_energy"],
+        "stereo_peak_dbfs": metrics["stereo_peak_dbfs"],
+        "mono_energy_delta_db": metrics["mono_energy_delta_db"],
         "left_peak_dbfs": metrics["left_peak_dbfs"],
         "right_peak_dbfs": metrics["right_peak_dbfs"],
         "mid_peak_dbfs": metrics["mid_peak_dbfs"],
@@ -354,6 +389,7 @@ def _analysis_section(metrics: dict) -> dict:
             "right": metrics["energy_right"],
             "mid": metrics["energy_mid"],
             "side": metrics["energy_side"],
+            "stereo": metrics["stereo_energy"],
             "sum": metrics["energy_sum"],
             "diff": metrics["energy_diff"],
             "identity_error": metrics["identity_error"],

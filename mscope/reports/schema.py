@@ -92,7 +92,11 @@ REPORT_SCHEMA = {
                 "correlation": {"type": ["number", "null"]},
                 "mono_retention_percent": {"type": ["number", "null"]},
             },
-            "description": "mono_retention_percent equals mid_percent. It is an energy fraction, not loudness.",
+            "description": (
+                "mono_retention_percent equals mid_percent. It is an energy fraction, not loudness. "
+                "stereo_rms_dbfs, stereo_peak_dbfs, and mono_energy_delta_db are absolute levels. "
+                "mono_energy_delta_db is 10 log10(E_M / stereo_energy), not the gain of a raw L+R sum."
+            ),
         },
         "bands": {"type": "object"},
         "hypothesis_bands": {"type": "array"},

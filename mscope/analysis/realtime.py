@@ -12,13 +12,18 @@ import time
 
 import numpy as np
 
+from mscope import SCHEMA_VERSION
 from mscope.analysis.engine import StreamingAnalyzer
+from mscope.analysis.interval import IntervalMeter
 from mscope.capture.base import AudioSource
 from mscope.capture.ring_buffer import RingBuffer
 from mscope.dsp.correlation import correlation
+from mscope.dsp.levels import RollingLevelWindow, edge_key
 from mscope.dsp.matrix import as_stereo
+from mscope.dsp.numbers import db_to_amplitude
 from mscope.models.config import AnalysisConfig
 from mscope.reports.json_writer import dumps, write_json
+from mscope.reports.live_log import LiveLog, timestamp
 from mscope.ui.formatting import plain_live, plain_report
 from mscope.ui.live import display_from_report, render_dashboard
 
@@ -37,6 +42,11 @@ def run_realtime(
     plain: bool = False,
     pretty: bool = False,
     refresh_hz: float = 8.0,
+    log_dir: str | None = None,
+    log_interval: float = 1.0,
+    label: str | None = None,
+    log_queue_size: int = 8,
+    log_stall_seconds: float = 0.0,
 ) -> dict:
     capture.probe()
     ring = RingBuffer(max(int(capture.sample_rate * 4), 8192), capture.channels)
@@ -46,15 +56,30 @@ def run_realtime(
     state: dict = {"snapshot": _waiting(capture)}
     lock = threading.Lock()
     jsonl = open(jsonl_path, "w", encoding="utf-8") if jsonl_path else None
+    live_log = None
+    if log_dir:
+        live_log = LiveLog(
+            log_dir,
+            label=label,
+            source=_source_meta(capture),
+            config=config.to_dict(),
+            bands=[band.to_dict() for band in config.bands],
+            interval_seconds=log_interval,
+            queue_size=log_queue_size,
+            stall_seconds=log_stall_seconds,
+        )
     worker = threading.Thread(
         target=_worker,
-        args=(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration),
+        args=(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration, live_log, log_interval),
         name="mscope-dsp",
         daemon=True,
     )
     refresh = min(10.0, max(4.0, refresh_hz))
     use_rich = pretty or (not plain and sys.stdout.isatty())
+    interrupted = False
     try:
+        if live_log is not None:
+            live_log.open()
         capture.start(ring)
         worker.start()
         if use_rich:
@@ -62,6 +87,7 @@ def run_realtime(
         else:
             _plain_loop(state, lock, stop, refresh, worker)
     except KeyboardInterrupt:
+        interrupted = True
         stop.set()
     finally:
         stop.set()
@@ -70,6 +96,9 @@ def run_realtime(
             worker.join(timeout=5)
         if jsonl is not None:
             jsonl.close()
+        if live_log is not None:
+            status = "error" if state.get("error") is not None else "interrupted" if interrupted else "complete"
+            live_log.close(status, audio_overruns=ring.stats()["overruns"])
     if state.get("error") is not None:
         raise state["error"]
     stats = ring.stats()
@@ -97,65 +126,150 @@ def run_realtime(
     return report
 
 
-def _worker(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration) -> None:
+def _worker(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration, live_log, log_interval) -> None:
     try:
-        _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration)
+        _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration, live_log, log_interval)
     except Exception as exc:
         with lock:
             state["error"] = exc
         stop.set()
 
 
-def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration) -> None:
+def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration, live_log, log_interval) -> None:
     hop = max(1, int(round(DSP_HOP_SECONDS * capture.sample_rate)))
     history = _History(max(hop, int(round(ROLLING_SECONDS * capture.sample_rate))))
+    rolling_levels = RollingLevelWindow(history.capacity)
     instant = max(1, int(round(INSTANT_SECONDS * capture.sample_rate)))
     limit = None if duration is None else int(round(duration * capture.sample_rate))
-    while not stop.is_set():
-        if limit is not None and analyzer.analyzed_samples >= limit:
-            stop.set()
-            break
-        block = ring.read(hop, timeout=0.2)
-        if block is None:
-            continue
-        left, right, mode = as_stereo(np.asarray(block, dtype=np.float64))
-        if limit is not None:
-            remaining = limit - analyzer.analyzed_samples
-            if remaining <= 0:
+    meter = None if live_log is None else IntervalMeter(analyzer.config, capture.sample_rate, log_interval)
+    try:
+        while not stop.is_set():
+            if limit is not None and analyzer.analyzed_samples >= limit:
                 stop.set()
                 break
-            if left.shape[0] > remaining:
-                left = left[:remaining]
-                right = right[:remaining]
-        analyzer.channel_mode = mode
-        analyzer.process(left, right)
-        history.append(left, right)
-        snapshot = _snapshot(history, capture, analyzer, display_config, instant, ring)
-        with lock:
-            state["snapshot"] = snapshot
-        if jsonl is not None:
-            for row in analyzer.drain_timeline():
-                jsonl.write(dumps(row))
-            jsonl.flush()
-        if limit is not None and analyzer.analyzed_samples >= limit:
-            stop.set()
-            break
+            block = ring.read(hop, timeout=0.2)
+            if block is None:
+                continue
+            left, right, mode = as_stereo(np.asarray(block, dtype=np.float64))
+            if limit is not None:
+                remaining = limit - analyzer.analyzed_samples
+                if remaining <= 0:
+                    stop.set()
+                    break
+                if left.shape[0] > remaining:
+                    left = left[:remaining]
+                    right = right[:remaining]
+            analyzer.channel_mode = mode
+            analyzer.process(left, right)
+            rolling_levels.add(analyzer.last_level_hop)
+            history.append(left, right)
+            snapshot = _snapshot(
+                history,
+                capture,
+                analyzer,
+                display_config,
+                instant,
+                ring,
+                live_log,
+                rolling_levels,
+            )
+            with lock:
+                state["snapshot"] = snapshot
+            if meter is not None and live_log is not None:
+                for interval in meter.push(left, right):
+                    _offer_interval(live_log, interval, analyzer, ring)
+            # The legacy --jsonl timeline stays on this thread. It is not the telemetry log.
+            if jsonl is not None:
+                for row in analyzer.drain_timeline():
+                    jsonl.write(dumps(row))
+                jsonl.flush()
+            if limit is not None and analyzer.analyzed_samples >= limit:
+                stop.set()
+                break
+    finally:
+        if meter is not None and live_log is not None:
+            last = meter.flush()
+            if last is not None:
+                _offer_interval(live_log, last, analyzer, ring)
 
 
-def _snapshot(history, capture, analyzer, display_config, instant: int, ring: RingBuffer) -> dict:
+def _offer_interval(live_log: LiveLog, interval: dict, analyzer: StreamingAnalyzer, ring: RingBuffer) -> None:
+    """Hand a finished interval to the writer. This does not touch the disk."""
+    dropped, errors = live_log.counters()
+    record = {
+        "schema_version": SCHEMA_VERSION,
+        "type": "metrics",
+        "timestamp": timestamp(),
+        "elapsed_seconds": analyzer.elapsed_seconds,
+        "interval_seconds": interval["interval_seconds"],
+        "log_interval_seconds": live_log.interval_seconds,
+        "sample_accounting": {
+            "frames_analyzed_total": analyzer.analyzed_samples,
+            "interval_frames": interval["interval_frames"],
+            "audio_buffer_overruns_total": ring.stats()["overruns"],
+            "telemetry_records_dropped_total": dropped,
+            "telemetry_write_errors_total": errors,
+        },
+        "overall": interval["overall"],
+        "bands": interval["bands"],
+    }
+    live_log.offer(record)
+
+
+def _source_meta(capture: AudioSource) -> dict:
+    return {
+        "kind": capture.kind,
+        "device": capture.description,
+        "sample_rate": capture.sample_rate,
+        "sample_format": "float32",
+        "channels": capture.channels,
+    }
+
+
+def _snapshot(
+    history,
+    capture,
+    analyzer,
+    display_config,
+    instant: int,
+    ring: RingBuffer,
+    live_log: LiveLog | None = None,
+    rolling_levels: RollingLevelWindow | None = None,
+) -> dict:
     left, right = history.last(history.count)
     header = capture.description
     if left.size == 0:
         return _waiting(capture)
-    view = StreamingAnalyzer(display_config, capture.sample_rate, capture.channels)
+    # Levels stay on the session analyzer. Rebuilding them here would filter
+    # the whole rolling window on every hop and crowd the capture ring.
+    view = StreamingAnalyzer(display_config, capture.sample_rate, capture.channels, track_levels=False)
     view.channel_mode = analyzer.channel_mode
     view.process(left, right)
     report = view.build_report({"kind": capture.kind, "decoder": "capture", "path": None, "sha256": None})
     model = display_from_report(report, header=header, elapsed=analyzer.elapsed_seconds, status="LIVE")
+    if rolling_levels is not None:
+        silence = db_to_amplitude(display_config.silence_dbfs)
+        overlay = rolling_levels.report(
+            report["analysis"].get("stereo_rms_dbfs"),
+            silence_amplitude=silence,
+            clip_threshold=display_config.clip_threshold,
+        )
+        for band in model["bands"]:
+            extra = overlay.get(edge_key(float(band["low_hz"]), float(band["high_hz"])))
+            if extra:
+                band.update(extra)
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)
     model["correlation_rolling"] = report["analysis"].get("correlation")
     model["overruns"] = ring.stats()["overruns"]
+    model["logging"] = live_log is not None
+    if live_log is None:
+        model["telemetry_dropped"] = 0
+        model["telemetry_errors"] = 0
+    else:
+        dropped, errors = live_log.counters()
+        model["telemetry_dropped"] = dropped
+        model["telemetry_errors"] = errors
     return model
 
 
@@ -181,6 +295,9 @@ def _waiting(capture) -> dict:
         "flags": [],
         "experimental": None,
         "overruns": 0,
+        "logging": False,
+        "telemetry_dropped": 0,
+        "telemetry_errors": 0,
     }
 
 

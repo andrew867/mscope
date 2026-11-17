@@ -4,24 +4,42 @@ from __future__ import annotations
 
 from rich.table import Table
 
-from mscope.ui.formatting import band_span, num, plain_number, signed
+from mscope.ui.formatting import band_span, dbfs, mono_delta_text, num, plain_number, signed
 
 
-def band_table(bands: list[dict]) -> Table:
+def band_table(bands: list[dict], *, width: int = 120) -> Table:
+    """Wide terminals show absolute level beside Mid/Side. Narrow ones keep the compact table."""
     table = Table(show_header=True, header_style="bold", expand=True, pad_edge=False)
-    table.add_column("BAND")
-    table.add_column("MID %", justify="right")
-    table.add_column("SIDE %", justify="right")
-    table.add_column("MONO RETAIN", justify="right")
-    table.add_column("CORR", justify="right")
+    wide = width >= 88
+    table.add_column("BAND", no_wrap=True)
+    if wide:
+        table.add_column("RMS", justify="right", no_wrap=True)
+        table.add_column("PEAK", justify="right", no_wrap=True)
+    table.add_column("MID %", justify="right", no_wrap=True)
+    table.add_column("SIDE %", justify="right", no_wrap=True)
+    if wide:
+        table.add_column("MONO Δ", justify="right", no_wrap=True)
+    else:
+        table.add_column("MONO RETAIN", justify="right", no_wrap=True)
+    table.add_column("CORR", justify="right", no_wrap=True)
     for band in bands:
-        table.add_row(
-            band_span(float(band["low_hz"]), float(band["high_hz"])),
-            plain_number(band.get("mid_percent"), 1),
-            plain_number(band.get("side_percent"), 1),
-            "—" if band.get("mono_retention_percent") is None else f"{band['mono_retention_percent']:.1f}%",
-            signed(band.get("correlation"), 2),
-        )
+        span = band_span(float(band["low_hz"]), float(band["high_hz"]))
+        mid = plain_number(band.get("mid_percent"), 1)
+        side = plain_number(band.get("side_percent"), 1)
+        corr = signed(band.get("correlation"), 2)
+        if wide:
+            table.add_row(
+                span,
+                dbfs(band.get("stereo_rms_dbfs"), 1),
+                dbfs(band.get("stereo_peak_dbfs"), 1),
+                mid,
+                side,
+                mono_delta_text(band),
+                corr,
+            )
+        else:
+            retained = "—" if band.get("mono_retention_percent") is None else f"{band['mono_retention_percent']:.1f}%"
+            table.add_row(span, mid, side, retained, corr)
     return table
 
 

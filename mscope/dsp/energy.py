@@ -96,6 +96,11 @@ class EnergyAccumulator:
         scale = max(1.0, abs(self.sum_sq_l + self.sum_sq_r))
         return self.identity_error() <= IDENTITY_RTOL * scale
 
+    def advance_silence(self, count: int) -> None:
+        """Count samples that a band filter cannot pass. Energy and peaks stay zero."""
+        if count > 0:
+            self.n += int(count)
+
     def dc(self) -> tuple[float | None, float | None]:
         if self.n <= 0:
             return None, None
@@ -109,7 +114,8 @@ def stereo_metrics(accumulator: EnergyAccumulator) -> dict[str, float | int | bo
     mid_percent = None if silent else percent(energy["mid"], total)
     side_percent = None if silent else percent(energy["side"], total)
     peak = max(accumulator.peak_l, accumulator.peak_r)
-    stereo_ms = 0.5 * (energy["left"] + energy["right"])
+    # (E_L + E_R) / 2 equals E_M + E_S for the normalized matrix.
+    stereo_energy = 0.5 * (energy["left"] + energy["right"])
     dc_l, dc_r = accumulator.dc()
     silence_percent = None if accumulator.n <= 0 else 100.0 * accumulator.silence_count / accumulator.n
     return {
@@ -120,11 +126,13 @@ def stereo_metrics(accumulator: EnergyAccumulator) -> dict[str, float | int | bo
         "energy_side": energy["side"],
         "energy_sum": energy["sum"],
         "energy_diff": energy["diff"],
+        "stereo_energy": stereo_energy,
         "identity_error": accumulator.identity_error() / accumulator.n if accumulator.n else 0.0,
         "identity_ok": accumulator.identity_ok(),
         "mid_percent": mid_percent,
         "side_percent": side_percent,
         "side_mid_db": None if silent else ratio_db(energy["side"], energy["mid"]),
+        "mono_energy_delta_db": None if silent else ratio_db(energy["mid"], stereo_energy),
         "mono_retention_percent": mid_percent,
         "left_rms_dbfs": mean_square_dbfs(energy["left"]),
         "right_rms_dbfs": mean_square_dbfs(energy["right"]),
@@ -132,7 +140,7 @@ def stereo_metrics(accumulator: EnergyAccumulator) -> dict[str, float | int | bo
         "side_rms_dbfs": mean_square_dbfs(energy["side"]),
         "sum_rms_dbfs": mean_square_dbfs(energy["sum"]),
         "diff_rms_dbfs": mean_square_dbfs(energy["diff"]),
-        "stereo_rms_dbfs": mean_square_dbfs(stereo_ms),
+        "stereo_rms_dbfs": mean_square_dbfs(stereo_energy),
         "left_peak": accumulator.peak_l if accumulator.n else None,
         "right_peak": accumulator.peak_r if accumulator.n else None,
         "mid_peak": accumulator.peak_m if accumulator.n else None,
@@ -142,8 +150,9 @@ def stereo_metrics(accumulator: EnergyAccumulator) -> dict[str, float | int | bo
         "mid_peak_dbfs": amplitude_dbfs_or_none(accumulator.peak_m, accumulator.n),
         "side_peak_dbfs": amplitude_dbfs_or_none(accumulator.peak_s, accumulator.n),
         "sample_peak_dbfs": amplitude_dbfs_or_none(peak, accumulator.n),
+        "stereo_peak_dbfs": amplitude_dbfs_or_none(peak, accumulator.n),
         "balance_db": None if silent else balance_db(energy["left"], energy["right"]),
-        "crest_factor_db": crest_db(peak, stereo_ms),
+        "crest_factor_db": crest_db(peak, stereo_energy),
         "dc_left": dc_l,
         "dc_right": dc_r,
         "clip_count": accumulator.clip_count,

@@ -21,6 +21,28 @@ def plain_number(value, digits: int = 2) -> str:
     return f"{float(value):.{digits}f}"
 
 
+def dbfs(value, digits: int = 1) -> str:
+    """Human level. JSON keeps null; the screen shows -inf for a silent measurement."""
+    if value is None:
+        return "-inf"
+    return f"{float(value):.{digits}f}"
+
+
+def mono_delta_text(band: dict) -> str:
+    """``-inf`` when Mid energy is zero and the band is not silent. ``—`` when undefined."""
+    value = band.get("mono_energy_delta_db")
+    if value is not None:
+        return f"{float(value):+.2f}"
+    try:
+        stereo = float(band.get("stereo_energy"))
+        mid = 0.0 if band.get("mid_energy") is None else float(band.get("mid_energy"))
+    except (TypeError, ValueError):
+        return "—"
+    if stereo > 0.0 and mid <= 0.0:
+        return "-inf"
+    return "—"
+
+
 def hz(value: float) -> str:
     if value >= 1000:
         scaled = value / 1000.0
@@ -90,6 +112,8 @@ def plain_report(report: dict) -> str:
         f"balance_db: {num(analysis.get('balance_db'))}",
         f"crest_factor_db: {num(analysis.get('crest_factor_db'))}",
         f"stereo_rms_dbfs: {num(analysis.get('stereo_rms_dbfs'))}",
+        f"stereo_peak_dbfs: {num(analysis.get('stereo_peak_dbfs'))}",
+        f"mono_energy_delta_db: {num(analysis.get('mono_energy_delta_db'))}",
         f"sample_peak_dbfs: {num(analysis.get('sample_peak_dbfs'))}",
         f"clip_count: {analysis.get('clip_count')}",
         f"silence_percent: {num(analysis.get('silence_percent'))}",
