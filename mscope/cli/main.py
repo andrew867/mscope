@@ -28,6 +28,7 @@ from mscope.capture.sounddevice_backend import SoundDeviceCapture, enumerate_dev
 from mscope.capture.wasapi_loopback import WasapiLoopbackCapture
 from mscope.decode.base import DecodeError
 from mscope.decode.ffmpeg_backend import open_audio
+from mscope.dsp.chromaprint_stream import chromaprint_status
 from mscope.models.config import DEFAULT_BANDS, AnalysisConfig, Thresholds, parse_band_list, parse_cutoffs
 from mscope.reports.json_writer import dumps, read_json, write_json
 from mscope.reports.schema import REPORT_SCHEMA, SUMMARY_SCHEMA
@@ -216,12 +217,18 @@ def _capture_runtime_args(parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_version(args: argparse.Namespace) -> int:
+    chromaprint = chromaprint_status()
     payload = {"name": "mscope", "version": __version__, "schema_version": SCHEMA_VERSION}
+    library_version = chromaprint.get("library_version") if chromaprint.get("available") else None
+    if library_version:
+        payload["chromaprint"] = library_version
     if args.json:
         sys.stdout.write(dumps(payload))
     else:
         print(f"mscope {__version__}")
         print(f"schema {SCHEMA_VERSION}")
+        if library_version:
+            print(f"chromaprint {library_version}")
     return 0
 
 

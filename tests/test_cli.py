@@ -36,6 +36,19 @@ def test_help_and_version_and_schema():
     payload = json.loads(version.stdout)
     assert payload["version"] == "0.1.0"
     assert payload["schema_version"] == "1.0"
+    plain = run("version")
+    assert "mscope 0.1.0" in plain.stdout
+    assert "schema 1.0" in plain.stdout
+    from mscope.dsp.chromaprint_stream import chromaprint_status
+
+    chromaprint = chromaprint_status()
+    library_version = chromaprint.get("library_version")
+    if chromaprint["available"] and library_version:
+        assert payload["chromaprint"] == library_version
+        assert f"chromaprint {library_version}" in plain.stdout
+    else:
+        assert "chromaprint" not in payload
+        assert "chromaprint " not in plain.stdout
     schema = json.loads(run("schema", "--kind", "report").stdout)
     assert schema["title"] == "MScope analysis report"
 
