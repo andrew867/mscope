@@ -21,6 +21,7 @@ def build_summary(batch: dict, config: AnalysisConfig) -> dict:
         "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "root": batch["root"],
         "report_dir": batch["report_dir"],
+        "status": batch.get("status_path"),
         "configuration": config.to_dict(),
         "configuration_hash": config.hash(),
         "counts": {

@@ -39,13 +39,23 @@ mscope live --device 3
 mscope loopback --device "Speakers"
 mscope file "song.flac"
 mscope file "song.flac" --timeline --json song.analysis.json
-mscope batch "D:\Music\Test Set" --recursive --workers 4
+mscope batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
 mscope compare track-a.json track-b.json
 ```
 
 `mscope file --json -` writes the report to stdout and the plain summary to stderr. Add `--plain` for a key-value summary with no Rich panel. `--dry-run` probes a file or lists a batch without analyzing.
 
-Batch failures are recorded and do not stop the rest of the folder. The folder summary is `mscope-summary.json`. Run the same batch with `--resume` to skip reports that already match the current configuration.
+Batch failures are recorded and do not stop the rest of the folder. Subfolders are scanned unless you pass `--no-recursive`.
+
+The progress file stays in the source folder as `mscope.status.json`. Each finished track is written there immediately, and the report file is flushed at the same time, so a stopped run can be started again with the same command. Tracks already marked ok are skipped when the file size, modification time, configuration, and report still match. `--overwrite` analyzes them again. Failed tracks are retried.
+
+Reports and `mscope-summary.json` go to `--report-dir`. When that option is omitted they go to a folder named `mscope` next to the status file. Point `--report-dir` at a local disk when the source is a network drive:
+
+```powershell
+.\mscope.cmd batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
+```
+
+That writes `T:\downloads\complete\Music\Audio\mscope.status.json` on the share and the JSON reports under `C:\src\mscope-data`. Without `--report-dir`, the reports are in `T:\downloads\complete\Music\Audio\mscope`.
 
 ## What the numbers mean
 

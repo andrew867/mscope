@@ -12,7 +12,14 @@ import sys
 from pathlib import Path
 
 from mscope import SCHEMA_VERSION, __version__
-from mscope.analysis.batch import DEFAULT_INCLUDE, discover_files, report_path_for, run_batch
+from mscope.analysis.batch import (
+    DEFAULT_INCLUDE,
+    default_report_dir,
+    discover_files,
+    report_path_for,
+    run_batch,
+    status_path_for,
+)
 from mscope.analysis.compare import compare_reports
 from mscope.analysis.file import analyze_file
 from mscope.analysis.realtime import run_realtime
@@ -146,15 +153,36 @@ def build_parser() -> argparse.ArgumentParser:
     file_cmd.add_argument("--dry-run", action="store_true", help="Probe the file and print its format without analyzing")
     file_cmd.set_defaults(func=cmd_file)
 
-    batch = sub.add_parser("batch", parents=[shared], help="Analyze a folder of audio files", formatter_class=argparse.RawDescriptionHelpFormatter, epilog='Examples:\n  mscope batch "D:\\Music\\Test Set"\n  mscope batch "D:\\Music\\Test Set" --recursive --include "*.wav,*.flac" --workers 4\n  mscope batch ./music --resume --report-dir ./mscope-reports\n  mscope batch ./music --dry-run\n')
-    batch.add_argument("path", help="Folder to scan")
-    batch.add_argument("--recursive", action="store_true")
+    batch = sub.add_parser(
+        "batch",
+        parents=[shared],
+        help="Analyze a folder of audio files",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            '  mscope batch "T:\\downloads\\complete\\Music\\Audio"\n'
+            '  mscope batch "T:\\downloads\\complete\\Music\\Audio" --report-dir "C:\\src\\mscope-data"\n'
+            '  mscope batch "D:\\Music\\Test Set" --workers 4 --no-recursive\n'
+            "  mscope batch ./music --overwrite\n"
+            "  mscope batch ./music --dry-run\n"
+        ),
+    )
+    batch.add_argument("path", help="Folder to scan. mscope.status.json is written here.")
+    batch.add_argument("--recursive", action=argparse.BooleanOptionalAction, default=True, help="Scan subfolders (default: on)")
     batch.add_argument("--include", default=DEFAULT_INCLUDE, help="Comma-separated globs")
     batch.add_argument("--exclude", default=None, help="Comma-separated globs to skip")
     batch.add_argument("--workers", type=int, default=None, help="Concurrent files (default: up to 4)")
-    batch.add_argument("--report-dir", default=None, help="Directory for per-file JSON reports")
-    batch.add_argument("--resume", action="store_true", help="Skip files whose report matches this configuration")
-    batch.add_argument("--overwrite", action="store_true", help="Regenerate reports even when --resume is set")
+    batch.add_argument(
+        "--report-dir",
+        default=None,
+        help="Where to write reports and mscope-summary.json. Default: <source>\\mscope. Use a local folder when the source is a network drive.",
+    )
+    batch.add_argument(
+        "--resume",
+        action="store_true",
+        help="Accepted for compatibility. Completed tracks in mscope.status.json are skipped unless --overwrite is set.",
+    )
+    batch.add_argument("--overwrite", action="store_true", help="Analyze every file again and replace its report")
     batch.add_argument("--summary", default=None, help="Summary JSON path (default: <report-dir>/mscope-summary.json)")
     batch.add_argument("--dry-run", action="store_true", help="List the files that would be analyzed")
     batch.add_argument("--quiet", "-q", action="store_true", help="Hide per-file progress")
@@ -332,8 +360,9 @@ def cmd_batch(args: argparse.Namespace) -> int:
         return 2
     workers = args.workers or min(4, os.cpu_count() or 1)
     config = _config(args, timeline=_timeline_enabled(args, default=True))
-    report_dir = Path(args.report_dir) if args.report_dir else root / "mscope-reports"
-    files = discover_files(root, args.recursive, args.include, args.exclude)
+    report_dir = Path(args.report_dir) if args.report_dir else default_report_dir(root)
+    status_path = status_path_for(root)
+    files = discover_files(root, bool(args.recursive), args.include, args.exclude)
     if not files:
         print("Error: no audio files matched.", file=sys.stderr)
         print(f'  mscope batch "{root}" --include "{args.include}"', file=sys.stderr)
@@ -343,34 +372,45 @@ def cmd_batch(args: argparse.Namespace) -> int:
         print("dry_run: true")
         print(f"files: {len(files)}")
         print(f"report_dir: {report_dir}")
+        print(f"status: {status_path}")
         print(f"summary: {summary_path}")
         for audio in files:
             print(f"file: {audio}")
-            print(f"report: {report_path_for(root.resolve(), audio, report_dir)}")
+            print(f"report: {report_path_for(root, audio, report_dir)}")
         return 0
     if not args.quiet:
         print(f"files: {len(files)}", file=sys.stderr)
+        print(f"report_dir: {report_dir}", file=sys.stderr)
+        print(f"status: {status_path}", file=sys.stderr)
+
+    def on_result(result: dict, done: int, total: int) -> None:
+        if args.quiet:
+            return
+        if result.get("ok"):
+            skipped = " skipped" if result.get("skipped") else ""
+            print(
+                f"[{done}/{total}] ok {result.get('relative_path')} mid={result.get('mid_percent')}{skipped}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"[{done}/{total}] FAIL {result.get('relative_path')}: {result.get('error')}",
+                file=sys.stderr,
+            )
+
     batch = run_batch(
         root,
         config,
-        recursive=args.recursive,
+        recursive=bool(args.recursive),
         include=args.include,
         exclude=args.exclude,
         workers=workers,
         report_dir=report_dir,
-        resume=args.resume,
+        summary_path=summary_path,
+        resume=not args.overwrite,
         overwrite=args.overwrite,
+        on_result=on_result,
     )
-    if not args.quiet:
-        for result in batch["results"]:
-            if result.get("ok"):
-                skipped = " skipped" if result.get("skipped") else ""
-                print(
-                    f"ok {result.get('relative_path')} mid={result.get('mid_percent')}{skipped}",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"FAIL {result.get('relative_path')}: {result.get('error')}", file=sys.stderr)
     summary = build_summary(batch, config)
     write_json(summary_path, summary)
     counts = summary["counts"]
@@ -378,7 +418,12 @@ def cmd_batch(args: argparse.Namespace) -> int:
     print(f"successful_files: {counts['successful_files']}")
     print(f"failed_files: {counts['failed_files']}")
     print(f"total_duration_seconds: {counts['total_duration_seconds']:.3f}")
+    print(f"status: {batch['status_path']}")
+    print(f"report_dir: {batch['report_dir']}")
     print(f"summary: {summary_path}")
+    if batch.get("interrupted"):
+        print("state: interrupted")
+        return 130
     return 1 if counts["failed_files"] else 0
 
 

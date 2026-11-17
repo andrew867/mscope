@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from mscope.dsp.numbers import sanitize
@@ -16,8 +17,27 @@ def write_json(path: str | Path, payload: dict) -> None:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".tmp")
-    temporary.write_text(dumps(payload), encoding="utf-8")
-    temporary.replace(destination)
+    with temporary.open("wb") as handle:
+        handle.write(dumps(payload).encode("utf-8"))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, destination)
+    _fsync_directory(destination.parent)
+
+
+def _fsync_directory(path: Path) -> None:
+    if os.name == "nt":
+        return
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        return
+    finally:
+        os.close(descriptor)
 
 
 def read_json(path: str | Path) -> dict:
