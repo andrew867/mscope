@@ -1,5 +1,9 @@
 import json
 import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 from mscope.analysis import batch as batch_module
@@ -232,3 +236,108 @@ def test_the_status_snapshot_is_rewritten_at_the_boundaries(tmp_path, monkeypatc
     lines = [line for line in journal.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(lines) == 2
     assert {json.loads(line)["relative_path"] for line in lines} == {"a.wav", "b.wav"}
+
+
+def test_ctrl_c_stops_worker_processes(tmp_path):
+    root = tmp_path / "Audio"
+    root.mkdir()
+    for name in ("a.wav", "b.wav", "c.wav", "d.wav"):
+        mono_bass(root / name, seconds=0.2)
+    script = tmp_path / "hang_batch.py"
+    script.write_text(
+        "\n".join(
+            [
+                "import multiprocessing as mp",
+                "import sys",
+                "import time",
+                "from pathlib import Path",
+                "mp.set_start_method('fork', force=True)",
+                "from mscope.analysis import batch as batch_module",
+                "from mscope.analysis.batch import run_batch",
+                "from mscope.models.config import AnalysisConfig",
+                "def hang(path, config, relative_path=None):",
+                "    time.sleep(60)",
+                "    raise RuntimeError('worker kept running after interrupt')",
+                "batch_module.analyze_file = hang",
+                "result = run_batch(Path(sys.argv[1]), AnalysisConfig(fft_size=2048, lufs=False, include_timeline=False), workers=2, recursive=False)",
+                "raise SystemExit(130 if result['interrupted'] else 0)",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    env["OMP_NUM_THREADS"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(root)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        workers = []
+        while time.monotonic() < deadline:
+            workers = [pid for pid in _descendant_pids(proc.pid) if _cmdline_contains(pid, "hang_batch.py")]
+            if len(workers) >= 2:
+                break
+            time.sleep(0.05)
+        assert len(workers) >= 2, "worker processes did not start"
+        os.killpg(proc.pid, signal.SIGINT)
+        try:
+            stdout, stderr = proc.communicate(timeout=8)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate(timeout=5)
+            raise AssertionError("batch kept running after Ctrl-C")
+        assert proc.returncode == 130, stderr or stdout
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and any(_pid_alive(pid) for pid in workers):
+            time.sleep(0.05)
+        alive = [pid for pid in workers if _pid_alive(pid)]
+        assert alive == []
+        status = json.loads((root / "mscope.status.json").read_text(encoding="utf-8"))
+        assert status["state"] == "interrupted"
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+
+
+def _descendant_pids(pid: int) -> list[int]:
+    found = []
+    for child in _child_pids(pid):
+        found.append(child)
+        found.extend(_descendant_pids(child))
+    return found
+
+
+def _child_pids(pid: int) -> list[int]:
+    path = Path(f"/proc/{pid}/task/{pid}/children")
+    try:
+        text = path.read_text(encoding="ascii")
+    except OSError:
+        return []
+    return [int(piece) for piece in text.split() if piece.isdigit()]
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _cmdline_contains(pid: int, text: str) -> bool:
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+    except OSError:
+        return False
+    return text in command

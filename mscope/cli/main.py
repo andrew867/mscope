@@ -439,6 +439,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
     print(f"summary: {summary_path}")
     if batch.get("interrupted"):
         print("state: interrupted")
+        print("resume: run the same command again. Finished tracks are skipped.")
         return 130
     return 1 if counts["failed_files"] else 0
 

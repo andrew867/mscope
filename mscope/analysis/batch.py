@@ -10,7 +10,9 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import signal
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -164,7 +166,11 @@ def run_batch(
                     future.cancel()
                 raise
             finally:
-                pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
+                # Worker processes ignore Ctrl-C (the forkserver inherits
+                # SIG_IGN, and the pool treats KeyboardInterrupt as a failed
+                # task). Shut the running decoders down or they keep going
+                # after the summary has been printed.
+                _shutdown_pool(pool, terminate=interrupted)
     except KeyboardInterrupt:
         interrupted = True
         status["state"] = "interrupted"
@@ -180,6 +186,81 @@ def run_batch(
         "interrupted": interrupted,
         "results": results,
     }
+
+
+def _shutdown_pool(pool, *, terminate: bool) -> None:
+    if terminate:
+        _terminate_worker_processes(pool)
+    try:
+        pool.shutdown(wait=True, cancel_futures=terminate)
+    except KeyboardInterrupt:
+        _terminate_worker_processes(pool)
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _terminate_worker_processes(pool) -> None:
+    processes = list((getattr(pool, "_processes", None) or {}).values())
+    if not processes:
+        return
+    victims: list[int] = []
+    for process in processes:
+        pid = getattr(process, "pid", None)
+        if not pid:
+            continue
+        victims.extend(_descendant_pids(pid))
+        victims.append(pid)
+    _signal_pids(victims, signal.SIGTERM)
+    deadline = time.monotonic() + 1
+    for process in processes:
+        remaining = deadline - time.monotonic()
+        try:
+            process.join(timeout=max(0.0, remaining))
+        except Exception:
+            pass
+    stubborn = [pid for pid in victims if _pid_alive(pid)]
+    _signal_pids(stubborn, getattr(signal, "SIGKILL", signal.SIGTERM))
+    for process in processes:
+        try:
+            if process.is_alive():
+                process.kill()
+            process.join(timeout=1)
+        except Exception:
+            pass
+
+
+def _descendant_pids(pid: int) -> list[int]:
+    found: list[int] = []
+    for child in _child_pids(pid):
+        found.extend(_descendant_pids(child))
+        found.append(child)
+    return found
+
+
+def _child_pids(pid: int) -> list[int]:
+    path = Path(f"/proc/{pid}/task/{pid}/children")
+    try:
+        text = path.read_text(encoding="ascii")
+    except OSError:
+        return []
+    return [int(piece) for piece in text.split() if piece.isdigit()]
+
+
+def _signal_pids(pids: list[int], sig: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _analyze_job(job: dict, config: AnalysisConfig) -> dict:
