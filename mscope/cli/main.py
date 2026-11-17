@@ -107,7 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     shared.add_argument("--true-peak", action="store_true", help="Estimate true peak with 4x resampling")
     shared.add_argument("--no-lufs", action="store_true", help="Skip K-weighted loudness")
     shared.add_argument("--no-experimental", action="store_true", help="Skip the experimental mono translation index")
-    shared.add_argument("--timeline", action="store_true", help="Store per-window metrics in the JSON report")
+    shared.add_argument(
+        "--timeline",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Store the time series in the JSON report. File and batch default to on. Use --no-timeline to skip it.",
+    )
     sub = parser.add_subparsers(dest="command", required=True, parser_class=CommandParser)
 
     version = sub.add_parser("version", help="Print the analyzer and schema versions", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope version\n  mscope version --json\n")
@@ -247,7 +252,7 @@ def cmd_live(args: argparse.Namespace) -> int:
     )
     run_realtime(
         capture,
-        _config(args, timeline=bool(args.timeline or args.jsonl)),
+        _config(args, timeline=_timeline_enabled(args, default=bool(args.jsonl))),
         duration=args.duration,
         jsonl_path=args.jsonl,
         report_path=args.report,
@@ -273,7 +278,7 @@ def cmd_loopback(args: argparse.Namespace) -> int:
     )
     run_realtime(
         capture,
-        _config(args, timeline=bool(args.timeline or args.jsonl)),
+        _config(args, timeline=_timeline_enabled(args, default=bool(args.jsonl))),
         duration=args.duration,
         jsonl_path=args.jsonl,
         report_path=args.report,
@@ -300,7 +305,7 @@ def cmd_file(args: argparse.Namespace) -> int:
         for key in ("path", "decoder", "sample_rate", "channels", "frames", "duration_seconds", "subtype", "bit_depth", "sha256"):
             print(f"{key}: {info.get(key)}")
         return 0
-    report = analyze_file(path, _config(args, timeline=bool(args.timeline)))
+    report = analyze_file(path, _config(args, timeline=_timeline_enabled(args, default=True)))
     if args.json == "-":
         sys.stdout.write(dumps(report))
         sys.stderr.write(plain_report(report))
@@ -326,7 +331,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         print('  mscope batch "D:\\Music\\Test Set" --workers 4', file=sys.stderr)
         return 2
     workers = args.workers or min(4, os.cpu_count() or 1)
-    config = _config(args, timeline=bool(args.timeline))
+    config = _config(args, timeline=_timeline_enabled(args, default=True))
     report_dir = Path(args.report_dir) if args.report_dir else root / "mscope-reports"
     files = discover_files(root, args.recursive, args.include, args.exclude)
     if not files:
@@ -407,6 +412,12 @@ def cmd_compare(args: argparse.Namespace) -> int:
     if args.json and args.json != "-":
         print(f"report: {args.json}")
     return 0
+
+
+def _timeline_enabled(args: argparse.Namespace, default: bool) -> bool:
+    if args.timeline is None:
+        return default
+    return bool(args.timeline)
 
 
 def _config(args: argparse.Namespace, timeline: bool) -> AnalysisConfig:

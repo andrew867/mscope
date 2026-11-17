@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from mscope.decode.metadata import display_name
+
 
 STAT_KEYS = (
     "mid_percent",
@@ -95,10 +97,20 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
     dynamics = report.get("dynamics") or {}
     lufs = dynamics.get("lufs") or {}
     index = report.get("experimental_mono_translation_index") or {}
+    metadata = report.get("metadata") or {}
     return {
         "path": path,
         "relative_path": relative,
         "filename": filename,
+        "display": display_name(metadata, filename),
+        "title": metadata.get("title"),
+        "artist": metadata.get("artist"),
+        "album": metadata.get("album"),
+        "album_artist": metadata.get("album_artist"),
+        "track": metadata.get("track"),
+        "disc": metadata.get("disc"),
+        "date": metadata.get("date"),
+        "isrc": metadata.get("isrc"),
         "report": None,
         "duration_seconds": source.get("duration_seconds"),
         "sha256": source.get("sha256"),
@@ -127,6 +139,19 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
     }
 
 
+def _identity(row: dict) -> dict:
+    filename = row.get("filename") or Path(row.get("path") or "").name
+    return {
+        "path": row.get("path"),
+        "filename": filename,
+        "relative_path": row.get("relative_path"),
+        "display": row.get("display") or filename,
+        "title": row.get("title"),
+        "artist": row.get("artist"),
+        "album": row.get("album"),
+    }
+
+
 def _band_value(bass: dict, cutoff: int, key: str):
     for hz, item in bass.items():
         if abs(float(hz) - cutoff) < 1e-6:
@@ -140,15 +165,7 @@ def _rank(rows: list[dict], key: str, reverse: bool, limit: int) -> list[dict]:
         value = row.get(key)
         if value is None or not math.isfinite(float(value)):
             continue
-        ranked.append(
-            {
-                "path": row.get("path"),
-                "filename": row.get("filename") or Path(row.get("path") or "").name,
-                "relative_path": row.get("relative_path"),
-                "value": float(value),
-                "metric": key,
-            }
-        )
+        ranked.append({**_identity(row), "value": float(value), "metric": key})
     ranked.sort(key=lambda item: (-item["value"], item["filename"] or "") if reverse else (item["value"], item["filename"] or ""))
     return ranked[:limit]
 
@@ -161,9 +178,7 @@ def _rank_loss(rows: list[dict], limit: int) -> list[dict]:
             continue
         ranked.append(
             {
-                "path": row.get("path"),
-                "filename": row.get("filename") or Path(row.get("path") or "").name,
-                "relative_path": row.get("relative_path"),
+                **_identity(row),
                 "value": float(value),
                 "mono_retention_percent": row.get("hf_retention_percent"),
                 "metric": "hf_mono_loss_percent",

@@ -91,6 +91,8 @@ The callback only copies samples into the ring. FFT, JSON, and Rich rendering ru
 
 Every report includes schema version `1.0`, the MScope version, the configuration, a SHA-256 of that configuration, the source SHA-256, sample rate, analyzed sample count, and the decoder name. Numbers are never `NaN` or `Infinity`. Missing values are JSON `null`.
 
+File and batch reports also store a `summary` (identity plus the headline Mid/Side figures) and a `timeline` time series. `--no-timeline` skips the series. Embedded tags are read with Mutagen and cross-checked with FFprobe when it is on `PATH`. `metadata.raw` keeps every non-binary tag, including vendor fields the canonical list does not name. Picture frames are recorded as a size and MIME type, not the image bytes. Folder rankings include title, artist, and album alongside the filename.
+
 The same file and the same configuration produce numerically equivalent measurements. `analyzed_at` is the only field that changes between repeats.
 
 ## Layout
@@ -99,7 +101,7 @@ The same file and the same configuration produce numerically equivalent measurem
 mscope/
   cli/        commands
   capture/    sounddevice and WASAPI loopback
-  decode/     soundfile, then ffmpeg
+  decode/     soundfile, ffmpeg, and embedded tags
   dsp/        matrix, energy, correlation, spectrum, phase, loudness
   analysis/   file, batch, realtime, aggregate
   reports/    schema and JSON

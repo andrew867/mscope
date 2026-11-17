@@ -52,6 +52,10 @@ def clock(seconds: float | None) -> str:
     return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
+def _text(value) -> str:
+    return "null" if value is None else str(value)
+
+
 def plain_report(report: dict) -> str:
     analysis = report["analysis"]
     source = report["source"]
@@ -59,14 +63,22 @@ def plain_report(report: dict) -> str:
     core = {item["name"]: item for item in report.get("core_stability") or []}
     bass = report.get("bass_coherence") or []
     index = report.get("experimental_mono_translation_index") or {}
+    metadata = report.get("metadata") or {}
+    summary = report.get("summary") or {}
+    timeline = report.get("timeline")
     lines = [
         f"source: {source.get('path')}",
+        f"display: {summary.get('display') or source.get('filename')}",
+        f"title: {_text(metadata.get('title'))}",
+        f"artist: {_text(metadata.get('artist'))}",
+        f"album: {_text(metadata.get('album'))}",
         f"decoder: {source.get('decoder')}",
         f"sha256: {source.get('sha256')}",
         f"sample_rate: {source.get('sample_rate')}",
         f"channels: {source.get('channels')}",
         f"analyzed_sample_count: {source.get('analyzed_sample_count')}",
         f"duration_seconds: {num(source.get('duration_seconds'), 3)}",
+        f"timeline_windows: {0 if not timeline else len(timeline)}",
         f"mid_percent: {num(analysis.get('mid_percent'))}",
         f"side_percent: {num(analysis.get('side_percent'))}",
         f"side_mid_db: {num(analysis.get('side_mid_db'))}",

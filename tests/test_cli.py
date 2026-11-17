@@ -64,6 +64,10 @@ def test_file_batch_compare_and_resume(tmp_path):
     assert "NOT A STANDARDIZED AUDIO METRIC" in single.stdout
     report = json.loads((tmp_path / "wide.json").read_text())
     assert report["schema_version"] == "1.0"
+    assert report["metadata"]["title"] is None
+    assert report["summary"]["mid_percent"] == report["analysis"]["mid_percent"]
+    assert report["timeline"]
+    assert report["summary"]["timeline_windows"] == len(report["timeline"])
     assert "NaN" not in (tmp_path / "wide.json").read_text()
 
     missing = run("file", str(tmp_path / "missing.flac"))
@@ -95,6 +99,8 @@ def test_file_batch_compare_and_resume(tmp_path):
     summary = json.loads((tmp_path / "mscope-summary.json").read_text())
     assert summary["counts"]["total_files"] == 4
     assert summary["rankings"]["highest_mid_percent"][0]["filename"]
+    assert "title" in summary["rankings"]["highest_mid_percent"][0]
+    assert "artist" in summary["files"][0]
     assert summary["rankings"]["largest_hf_mono_loss"][0]["filename"]
     assert summary["failures"][0]["filename"] == "broken.wav"
 

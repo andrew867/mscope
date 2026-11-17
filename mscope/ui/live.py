@@ -134,7 +134,10 @@ def _experimental(index: dict | None) -> Text | None:
 
 
 def file_panel(report: dict) -> RenderableType:
+    from mscope.decode.metadata import display_name
+
     source = report["source"]
     rate = source.get("sample_rate")
-    header = f"{source.get('filename') or source.get('path')} · {rate} Hz · {source.get('decoder')}"
+    name = display_name(report.get("metadata"), source.get("filename") or source.get("path"))
+    header = f"{name} · {rate} Hz · {source.get('decoder')}"
     return render_dashboard(display_from_report(report, header=header, status="FILE"))

@@ -9,6 +9,7 @@ dependencies = [
     "scipy>=1.11",
     "soundfile>=0.12",
     "sounddevice>=0.4",
+    "mutagen>=1.47",
     "rich>=13",
     "PyAudioWPatch>=0.2.12.7; sys_platform == 'win32'",
 ]
