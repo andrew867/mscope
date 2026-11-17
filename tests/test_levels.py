@@ -180,6 +180,25 @@ def test_rolling_window_drops_level_that_has_scrolled_off():
     assert quiet[key]["mono_energy_delta_db"] == pytest.approx(0.0, abs=0.05)
 
 
+def test_plain_live_line_includes_fullband_stereo_rms():
+    from mscope.ui.formatting import plain_live
+    from mscope.ui.live import display_from_report
+
+    state = display_from_report(
+        {
+            "analysis": {"mid_percent": 100.0, "side_percent": 0.0, "stereo_rms_dbfs": -9.03, "correlation": 1.0},
+            "source": {"duration_seconds": 1.0},
+            "bands": {"items": []},
+            "flags": [],
+        },
+        header="fixture",
+        status="LIVE",
+    )
+    text = plain_live(state)
+    assert "rms=-9.03" in text
+    assert "mid=100.00" in text
+
+
 def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     assert dbfs(None) == "-inf"
     assert dbfs(-22.34, 1) == "-22.3"
