@@ -11,6 +11,7 @@ from pathlib import Path
 from mscope.analysis.aggregate import slim_report
 from mscope.analysis.engine import StreamingAnalyzer
 from mscope.decode import open_audio
+from mscope.decode.base import AudioInfo
 from mscope.decode.metadata import read_metadata
 from mscope.dsp.chromaprint_stream import RecordingFingerprint
 from mscope.dsp.fingerprint import PcmFingerprint
@@ -55,11 +56,7 @@ def analyze_file(path: str | Path, config: AnalysisConfig, relative_path: str | 
                 f"measured {engine.analyzed_samples}, spectrum saw {engine.welch.samples_seen}, "
                 f"fingerprint saw {fingerprint.frames}"
             )
-        declared = reader.info.frames
-        if reader.info.decoder == "soundfile" and declared is not None and int(declared) != decoded:
-            raise SampleAccountingError(
-                f"{path.name} declared {declared} frames and decoded {decoded}. Offline analysis will not continue with a short read."
-            )
+        header = header_frame_account(reader.info, decoded, path.name)
         source = reader.info.to_dict()
         source["path"] = str(path)
         source["relative_path"] = relative_path or path.name
@@ -70,8 +67,9 @@ def analyze_file(path: str | Path, config: AnalysisConfig, relative_path: str | 
             "decoded_frames": decoded,
             "analyzed_frames": engine.analyzed_samples,
             "dropped_frames": 0,
-            "decoder_frames": declared,
+            "decoder_frames": reader.info.frames,
             "invariant": SAMPLE_ACCOUNTING_INVARIANT,
+            **header,
         }
         report = engine.build_report(source)
     finally:
@@ -79,6 +77,52 @@ def analyze_file(path: str | Path, config: AnalysisConfig, relative_path: str | 
     report["metadata"] = read_metadata(path)
     report["summary"] = _file_summary(report)
     return report
+
+
+def header_frame_count_is_estimate(info: AudioInfo) -> bool:
+    """True when the container's frame count is not the decoded sample count.
+
+    libsndfile reports MP3 length from mpg123_length. That is a header estimate:
+    a Xing frame count, a bitrate guess, or a size that can include ID3 data.
+    FFmpeg's probe value is duration times sample rate, which has the same limit.
+    WAV, FLAC, and AIFF counts from libsndfile are exact.
+    """
+    if info.decoder == "ffmpeg":
+        return True
+    fmt = (info.format or "").upper()
+    subtype = (info.subtype or "").upper()
+    return fmt in {"MP3", "MPEG"} or subtype.startswith("MPEG_") or "MPEG" in subtype
+
+
+def header_frame_account(info: AudioInfo, decoded: int, filename: str) -> dict:
+    declared = info.frames
+    estimate = header_frame_count_is_estimate(info)
+    delta = None if declared is None else int(declared) - int(decoded)
+    if estimate and info.decoder == "ffmpeg":
+        note = (
+            "FFmpeg's declared frame count is duration times sample rate from ffprobe. "
+            "For MP3 that duration is a container estimate. The measurement uses every decoded sample."
+        )
+    elif estimate:
+        note = (
+            "libsndfile's MP3 frame count comes from mpg123_length, a header estimate. "
+            "It can count ID3 data, padding, or a bitrate guess, so it can run several seconds "
+            "past the samples the decoder returns. The measurement uses every decoded sample."
+        )
+    else:
+        note = "The container frame count is exact for this format. A mismatch means the decoder stopped short."
+    if declared is not None and int(decoded) == 0 and int(declared) > 0:
+        raise SampleAccountingError(f"{filename} declared {declared} frames and the decoder returned none.")
+    if not estimate and declared is not None and int(declared) != int(decoded):
+        raise SampleAccountingError(
+            f"{filename} declared {declared} frames and decoded {decoded}. Offline analysis will not continue with a short read."
+        )
+    return {
+        "header_frames": declared,
+        "header_frame_delta": delta,
+        "header_frame_count": "estimate" if estimate else "exact",
+        "header_frame_note": note,
+    }
 
 
 def _frame_count(block) -> int:

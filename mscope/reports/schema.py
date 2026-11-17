@@ -61,7 +61,7 @@ REPORT_SCHEMA = {
                 },
                 "sample_accounting": {
                     "type": "object",
-                    "description": "Offline analysis is synchronous and dropped_frames is 0.",
+                    "description": "Offline analysis is synchronous and dropped_frames is 0. header_frame_count is exact for WAV, FLAC, and AIFF, and an estimate for MP3.",
                     "properties": {
                         "mode": {"type": "string"},
                         "decoded_frames": {"type": "integer"},

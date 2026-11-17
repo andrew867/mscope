@@ -8,22 +8,23 @@ is left empty.
 from __future__ import annotations
 
 import ctypes
+import os
+import shutil
+import sys
 import threading
 from ctypes import POINTER, c_char_p, c_int, c_int16, c_uint32, c_void_p
 from ctypes.util import find_library
+from pathlib import Path
 
 import numpy as np
 
 # CHROMAPRINT_ALGORITHM_TEST2, which is CHROMAPRINT_ALGORITHM_DEFAULT.
 CHROMAPRINT_ALGORITHM = 1
-_LIBRARY_NAMES = (
-    "libchromaprint.so.1",
-    "libchromaprint.so",
-    "chromaprint.dll",
-    "libchromaprint.dll",
-    "libchromaprint.dylib",
-    "libchromaprint.1.dylib",
-)
+_LIBRARY_NAMES = {
+    "win32": ("chromaprint.dll", "libchromaprint.dll"),
+    "darwin": ("libchromaprint.dylib", "libchromaprint.1.dylib"),
+    "linux": ("libchromaprint.so.1", "libchromaprint.so"),
+}
 _library = None
 _load_error: str | None = None
 _loaded = False
@@ -32,29 +33,110 @@ _loaded = False
 _api_lock = threading.Lock()
 
 
+def library_names(platform: str) -> tuple[str, ...]:
+    if platform == "win32":
+        return _LIBRARY_NAMES["win32"]
+    if platform == "darwin":
+        return _LIBRARY_NAMES["darwin"]
+    return _LIBRARY_NAMES["linux"]
+
+
+def library_candidates(
+    platform: str,
+    environ_path: str,
+    fpcalc: str | None,
+    found: str | None,
+    executable: str,
+) -> list[str]:
+    """Paths to try, in order. Windows looks for chromaprint.dll, not a macOS dylib."""
+    names = library_names(platform)
+    ordered: list[str] = []
+
+    def add(value: str | None) -> None:
+        if value and value not in ordered and _name_matches_platform(value, platform):
+            ordered.append(value)
+
+    add(found)
+    if platform == "win32":
+        directories = []
+        if fpcalc:
+            directories.append(str(Path(fpcalc).resolve().parent))
+        directories.extend(piece for piece in environ_path.split(os.pathsep) if piece)
+        if executable:
+            directories.append(str(Path(executable).resolve().parent))
+        for directory in directories:
+            for name in names:
+                add(str(Path(directory) / name))
+    for name in names:
+        add(name)
+    return ordered
+
+
+def _name_matches_platform(name: str, platform: str) -> bool:
+    lower = name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if platform == "win32":
+        return lower.endswith(".dll")
+    if platform == "darwin":
+        return lower.endswith(".dylib")
+    return ".so" in lower
+
+
 def _load():
     global _library, _load_error, _loaded
     if _loaded:
         return _library
     _loaded = True
-    candidates = []
-    found = find_library("chromaprint")
-    if found:
-        candidates.append(found)
-    candidates.extend(_LIBRARY_NAMES)
-    last_error = "libchromaprint was not found"
+    candidates = library_candidates(
+        sys.platform,
+        os.environ.get("PATH", ""),
+        shutil.which("fpcalc"),
+        find_library("chromaprint"),
+        sys.executable,
+    )
     for name in candidates:
+        if _is_path(name) and not os.path.isfile(name):
+            continue
         try:
-            library = ctypes.CDLL(name)
-        except OSError as exc:
-            last_error = str(exc)
+            library = _open_library(name)
+        except OSError:
             continue
         _bind(library)
         _library = library
         _load_error = None
         return library
-    _load_error = last_error
+    _load_error = _missing_library_message(sys.platform, candidates)
     return None
+
+
+def _is_path(name: str) -> bool:
+    return os.path.isabs(name) or os.path.sep in name or (os.path.altsep is not None and os.path.altsep in name)
+
+
+def _open_library(name: str):
+    cookie = None
+    if sys.platform == "win32" and _is_path(name) and hasattr(os, "add_dll_directory"):
+        directory = str(Path(name).resolve().parent)
+        if Path(directory).is_dir():
+            try:
+                cookie = os.add_dll_directory(directory)
+            except OSError:
+                cookie = None
+    try:
+        return ctypes.CDLL(name)
+    finally:
+        if cookie is not None:
+            cookie.close()
+
+
+def _missing_library_message(platform: str, candidates: list[str]) -> str:
+    if platform == "win32":
+        tried = ", ".join(candidates[:8]) or "chromaprint.dll"
+        return (
+            "chromaprint.dll was not found. Put chromaprint.dll in the same folder as "
+            f"fpcalc.exe or on PATH. Tried: {tried}"
+        )
+    names = ", ".join(library_names(platform))
+    return f"libchromaprint was not found. Tried: {names}"
 
 
 def _bind(library) -> None:

@@ -1,12 +1,15 @@
 """Folder batch analysis. One file failing does not stop the rest.
 
-Reports can live on another disk. The progress file stays in the source
-folder and is replaced after every track, so an interrupted run can continue.
+Reports can live on another disk. Completed tracks are appended to
+mscope.status.jsonl in the source folder. The human-readable
+mscope.status.json snapshot is rewritten every 100 tracks and at shutdown.
 """
 
 from __future__ import annotations
 
 import fnmatch
+import json
+import os
 import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -23,6 +26,8 @@ from mscope.reports.json_writer import read_json, write_json
 DEFAULT_INCLUDE = "*.wav,*.flac,*.aiff,*.aif,*.ogg,*.mp3,*.m4a,*.aac"
 DEFAULT_REPORT_DIRNAME = "mscope"
 STATUS_FILENAME = "mscope.status.json"
+JOURNAL_FILENAME = "mscope.status.jsonl"
+SNAPSHOT_INTERVAL = 100
 
 
 def _matches(name: str, relative: str, patterns: list[str]) -> bool:
@@ -43,6 +48,10 @@ def status_path_for(root: Path) -> Path:
     return Path(root) / STATUS_FILENAME
 
 
+def journal_path_for(root: Path) -> Path:
+    return Path(root) / JOURNAL_FILENAME
+
+
 def discover_files(root: Path, recursive: bool, include: str, exclude: str | None) -> list[Path]:
     root = Path(root)
     if not root.is_dir():
@@ -54,7 +63,7 @@ def discover_files(root: Path, recursive: bool, include: str, exclude: str | Non
     for path in iterator:
         if not path.is_file():
             continue
-        if path.name in {STATUS_FILENAME, "mscope-summary.json"} or path.name.endswith(".mscope.json"):
+        if path.name in {STATUS_FILENAME, JOURNAL_FILENAME, "mscope-summary.json"} or path.name.endswith(".mscope.json"):
             continue
         relative = path.relative_to(root).as_posix()
         if not _matches(path.name, relative, patterns):
@@ -89,6 +98,7 @@ def run_batch(
     destination = Path(report_dir).resolve() if report_dir else default_report_dir(root).resolve()
     destination.mkdir(parents=True, exist_ok=True)
     status_path = status_path_for(root)
+    journal_path = journal_path_for(root)
     files = discover_files(root, recursive, include, exclude)
     config_hash = config.hash()
     previous = _load_status_files(status_path) if resume and not overwrite else {}
@@ -107,16 +117,29 @@ def run_batch(
             }
         )
     status = _new_status(root, destination, summary_path, config, config_hash, jobs, previous)
+    status["journal"] = str(journal_path)
+    if overwrite:
+        _reset_journal(journal_path)
     _write_status(status_path, status)
     results: list[dict] = []
     interrupted = False
+    since_snapshot = [0]
+
+    def record(result: dict) -> None:
+        _note(status, result)
+        relative = result.get("relative_path") or ""
+        _append_journal(journal_path, status["files"][relative])
+        since_snapshot[0] += 1
+        if since_snapshot[0] >= SNAPSHOT_INTERVAL:
+            _write_status(status_path, status)
+            since_snapshot[0] = 0
+
     try:
         if workers <= 1 or len(jobs) <= 1:
             for index, job in enumerate(jobs, start=1):
                 result = _analyze_job(job, config)
                 results.append(result)
-                _note(status, result)
-                _write_status(status_path, status)
+                record(result)
                 if on_result is not None:
                     on_result(result, index, len(jobs))
         else:
@@ -132,8 +155,7 @@ def run_batch(
                     result = future.result()
                     done += 1
                     results.append(result)
-                    _note(status, result)
-                    _write_status(status_path, status)
+                    record(result)
                     if on_result is not None:
                         on_result(result, done, len(jobs))
             except KeyboardInterrupt:
@@ -199,6 +221,15 @@ def _analyze_job(job: dict, config: AnalysisConfig) -> dict:
 
 
 def _load_status_files(path: Path) -> dict:
+    files = _snapshot_files(path)
+    for entry in _read_journal(path.with_name(JOURNAL_FILENAME)):
+        relative = entry.get("relative_path")
+        if relative:
+            files[str(relative)] = entry
+    return files
+
+
+def _snapshot_files(path: Path) -> dict:
     if not path.is_file():
         return {}
     try:
@@ -206,7 +237,44 @@ def _load_status_files(path: Path) -> dict:
     except Exception:
         return {}
     files = payload.get("files")
-    return files if isinstance(files, dict) else {}
+    return dict(files) if isinstance(files, dict) else {}
+
+
+def _read_journal(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    entries = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            # A crash can leave a partial last line. Skip it and analyze that track again.
+            continue
+        if isinstance(payload, dict):
+            entries.append(payload)
+    return entries
+
+
+def _append_journal(path: Path, entry: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(line)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _reset_journal(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def _can_skip(entry: dict | None, audio: Path, config_hash: str, report_path: Path) -> bool:
@@ -303,6 +371,7 @@ def _note(status: dict, result: dict) -> None:
     finished = result.get("finished_at") or _now()
     canonical = str(audio.resolve()) if audio.is_file() else result.get("path")
     entry = {
+        "relative_path": relative,
         "state": "ok" if result.get("ok") else "failed",
         "path": canonical,
         "canonical_path": canonical,

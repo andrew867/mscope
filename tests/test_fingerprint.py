@@ -6,8 +6,8 @@ import soundfile as sf
 from mutagen.flac import FLAC
 
 from mscope.analysis.batch import run_batch
-from mscope.analysis.file import analyze_file
-from mscope.decode.base import DecodeError
+from mscope.analysis.file import SampleAccountingError, analyze_file, header_frame_account
+from mscope.decode.base import AudioInfo, DecodeError
 from mscope.decode.ffmpeg_backend import iter_f32le_blocks
 from mscope.dsp.fingerprint import PcmFingerprint
 from mscope.dsp.matrix import as_stereo
@@ -128,6 +128,45 @@ def test_population_counts_a_compilation_copy_once(tmp_path):
     duplicate = next(row for row in summary["files"] if row["relative_path"] == "compilation/song.wav")
     assert duplicate["duplicate"] is True
     assert duplicate["duplicate_of"] == "album/song.wav"
+
+
+def _info(fmt: str, subtype: str, decoder: str, frames: int) -> AudioInfo:
+    return AudioInfo(
+        path="song.mp3",
+        sha256="abc",
+        sample_rate=44100,
+        channels=2,
+        frames=frames,
+        duration_seconds=frames / 44100,
+        decoder=decoder,
+        subtype=subtype,
+        format=fmt,
+        bit_depth=None,
+    )
+
+
+def test_an_mp3_header_estimate_is_not_a_short_read():
+    # Free Fallin' from the Rock Essentials set: mpg123_length is about 4.4 s
+    # longer than the samples the decoder returns.
+    declared = 11_487_581
+    decoded = 11_294_208
+    account = header_frame_account(
+        _info("MP3", "MPEG_LAYER_III", "soundfile", declared),
+        decoded,
+        "Free Fallin'.mp3",
+    )
+    assert account["header_frame_count"] == "estimate"
+    assert account["header_frame_delta"] == declared - decoded
+    assert header_frame_account(_info("WAV", "PCM_16", "ffmpeg", declared), decoded, "song.wav")[
+        "header_frame_count"
+    ] == "estimate"
+
+
+def test_a_wav_header_mismatch_is_still_a_short_read():
+    with pytest.raises(SampleAccountingError, match="short read"):
+        header_frame_account(_info("WAV", "PCM_16", "soundfile", 1000), 900, "song.wav")
+    with pytest.raises(SampleAccountingError, match="returned none"):
+        header_frame_account(_info("MP3", "MPEG_LAYER_III", "soundfile", 1000), 0, "empty.mp3")
 
 
 def test_formula_version_is_part_of_the_resume_hash(monkeypatch):

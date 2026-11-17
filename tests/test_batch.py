@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 
+from mscope.analysis import batch as batch_module
 from mscope.analysis.batch import run_batch, status_path_for
 from mscope.analysis.file import analyze_file
 from mscope.models.config import AnalysisConfig
@@ -123,6 +124,13 @@ def test_an_older_formula_is_analyzed_again(tmp_path):
     assert status["configuration"]["fft_size"] == 2048
     entry["formula_version"] = "0.0.0"
     status_path.write_text(json.dumps(status), encoding="utf-8")
+    journal_path = status_path.with_name("mscope.status.jsonl")
+    journal_lines = []
+    for line in journal_path.read_text(encoding="utf-8").splitlines():
+        item = json.loads(line)
+        item["formula_version"] = "0.0.0"
+        journal_lines.append(json.dumps(item))
+    journal_path.write_text("\n".join(journal_lines) + "\n", encoding="utf-8")
     second = run_batch(root, config, workers=1, recursive=False)
     assert second["results"][0]["skipped"] is False
     rewritten = json.loads(status_path.read_text(encoding="utf-8"))
@@ -182,3 +190,45 @@ def test_interruption_keeps_finished_tracks_and_the_next_run_skips_them(tmp_path
     assert finished["files"]["a.wav"]["state"] == "ok"
     assert finished["files"]["b.wav"]["state"] == "ok"
     assert finished["counts"]["pending"] == 0
+
+
+def test_a_stale_snapshot_still_skips_a_journaled_track(tmp_path):
+    root = tmp_path / "Audio"
+    root.mkdir()
+    mono_bass(root / "song.wav", seconds=0.2)
+    config = _config()
+    first = run_batch(root, config, workers=1, recursive=False)
+    assert first["results"][0]["skipped"] is False
+    status_path = status_path_for(root)
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    finished = status["files"]["song.wav"]
+    status["files"]["song.wav"] = {
+        "state": "pending",
+        "path": finished["path"],
+        "report": finished["report"],
+    }
+    status_path.write_text(json.dumps(status), encoding="utf-8")
+    second = run_batch(root, config, workers=1, recursive=False)
+    assert second["results"][0]["skipped"] is True
+
+
+def test_the_status_snapshot_is_rewritten_at_the_boundaries(tmp_path, monkeypatch):
+    root = tmp_path / "Audio"
+    root.mkdir()
+    mono_bass(root / "a.wav", seconds=0.2)
+    mono_bass(root / "b.wav", seconds=0.2)
+    writes = {"n": 0}
+    original = batch_module._write_status
+
+    def counting(path, status):
+        writes["n"] += 1
+        return original(path, status)
+
+    monkeypatch.setattr(batch_module, "_write_status", counting)
+    batch = run_batch(root, _config(), workers=1, recursive=False)
+    assert batch["interrupted"] is False
+    assert writes["n"] == 2
+    journal = status_path_for(root).with_name("mscope.status.jsonl")
+    lines = [line for line in journal.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 2
+    assert {json.loads(line)["relative_path"] for line in lines} == {"a.wav", "b.wav"}
