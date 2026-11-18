@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 
+from rich.cells import cell_len
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
@@ -82,15 +83,14 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     body.add_row(corr_line)
     columns = width if width is not None else shutil.get_terminal_size(fallback=(120, 24)).columns
     bands = band_table(state.get("bands") or [], width=columns)
-    levels = _levels_line(state)
-    scbi = _scbi_line(state)
     notes = _notes(state.get("flags") or [])
     counters = _counters(state)
-    return Panel(Group(header, body, bands, levels, scbi, notes, counters), title="MSCOPE", border_style="white")
+    return Panel(Group(header, body, bands, _LevelsLine(state), notes, counters), title="MSCOPE", border_style="white")
 
 
 def render_text(state: dict, width: int = 100) -> str:
-    console = Console(width=width, force_terminal=True, color_system=None, record=True)
+    # Height has to be set as well, or a non-interactive console ignores width and stays 80 columns.
+    console = Console(width=width, height=40, force_terminal=True, color_system=None, record=True)
     console.print(render_dashboard(state, width=width))
     return console.export_text()
 
@@ -100,7 +100,26 @@ def _meter(label: str, percent: float | None, style: str) -> Text:
     return Text.assemble((f"{label:<4}", "bold"), " ", (bar(percent), style), "  ", shown)
 
 
-def _levels_line(state: dict) -> Text:
+class _LevelsLine:
+    """L R M S peak crest clips MTI SCBI, spaced to the panel width."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __rich_console__(self, console, options):
+        full = _level_parts(self.state, compact=False, mark_experimental=True)
+        plain = _level_parts(self.state, compact=False, mark_experimental=False)
+        tight = _level_parts(self.state, compact=True, mark_experimental=False)
+        inner = options.max_width
+        for parts in (full, plain, tight):
+            gap = _fit_gap(parts, inner)
+            if gap is not None:
+                yield Text((" " * gap).join(parts), no_wrap=True, overflow="ellipsis")
+                return
+        yield Text(" ".join(tight), no_wrap=True, overflow="ellipsis")
+
+
+def _level_parts(state: dict, *, compact: bool, mark_experimental: bool) -> list[str]:
     crest = state.get("crest_factor_db")
     crest_text = "—" if crest is None else f"{float(crest):.1f}"
     clips = state.get("clip_count")
@@ -108,17 +127,34 @@ def _levels_line(state: dict) -> Text:
     index = state.get("experimental") or {}
     value = index.get("value") if isinstance(index, dict) else None
     mti = "—" if value is None else f"{float(value):.2f}"
-    line = (
-        f"L {plain_number(state.get('left_rms_dbfs'), 1)} "
-        f"R {plain_number(state.get('right_rms_dbfs'), 1)} "
-        f"M {plain_number(state.get('mid_rms_dbfs'), 1)} "
-        f"S {plain_number(state.get('side_rms_dbfs'), 1)} "
-        f"PEAK {plain_number(state.get('sample_peak_dbfs'), 1)} "
-        f"CREST {crest_text} "
-        f"CLIPS {clips_text} "
-        f"MTI {mti}"
-    )
-    return Text(line, no_wrap=True, overflow="ellipsis")
+    score = _scbi_score(state.get("scbi"))
+    if score is None:
+        scbi = "—"
+    elif mark_experimental:
+        scbi = f"{score:.1f} EXP"
+    else:
+        scbi = f"{score:.1f}"
+    rows = [
+        ("L", plain_number(state.get("left_rms_dbfs"), 1)),
+        ("R", plain_number(state.get("right_rms_dbfs"), 1)),
+        ("M", plain_number(state.get("mid_rms_dbfs"), 1)),
+        ("S", plain_number(state.get("side_rms_dbfs"), 1)),
+        ("PEAK", plain_number(state.get("sample_peak_dbfs"), 1)),
+        ("CREST", crest_text),
+        ("CLIPS", clips_text),
+        ("MTI", mti),
+        ("SCBI", scbi),
+    ]
+    return [label + value if compact and len(label) == 1 else f"{label} {value}" for label, value in rows]
+
+
+def _fit_gap(parts: list[str], inner: int) -> int | None:
+    base = sum(cell_len(part) for part in parts)
+    slots = max(1, len(parts) - 1)
+    for gap in (4, 3, 2, 1):
+        if base + slots * gap <= inner:
+            return gap
+    return None
 
 
 def _scbi_score(value) -> float | None:
@@ -130,12 +166,6 @@ def _scbi_score(value) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _scbi_line(state: dict) -> Text:
-    score = _scbi_score(state.get("scbi"))
-    shown = "—" if score is None else f"{score:.1f} EXP"
-    return Text(f"SCBI {shown}", no_wrap=True, overflow="ellipsis")
 
 
 def _notes(flags: list[dict]) -> Text:

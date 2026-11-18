@@ -159,7 +159,7 @@ A null correlation uses phase 0.5. That neutral value is not a phase-cancellatio
 
 Silence in the full-band measurement makes SCBI null. A real program whose low-frequency presence is zero scores 0. A mono recording with almost no bass stays near 0. Wide content above the bass bands does not reduce the score.
 
-The live screen shows `SCBI 92.4 EXP` from the same rolling window as the band table. Each JSONL line carries the interval score only. Calibration is written once in `session.json`. Timeline windows do not include SCBI: those windows do not carry absolute band levels, and this version does not run a second filter pass to create them. Batch summaries count reports that have no SCBI separately and leave them out of the mean.
+The live screen shows `SCBI 92.4 EXP` on the levels line, after MTI, from the same rolling window as the band table. Each JSONL line carries the interval score only. Calibration is written once in `session.json`. Timeline windows do not include SCBI: those windows do not carry absolute band levels, and this version does not run a second filter pass to create them. Batch summaries count reports that have no SCBI separately and leave them out of the mean.
 
 ## Realtime path
 
@@ -171,7 +171,7 @@ capture callback → bounded ring buffer → DSP worker → snapshot → termina
 
 The callback only copies samples into the ring. FFT, levels, JSON, and Rich rendering run elsewhere. The display refreshes at 4–10 Hz and is not the analysis hop. The analysis hop is 100 ms. Instant correlation uses about 400 ms; the rolling figure uses about 3 seconds. `--duration` stops on analyzed audio time, quantized to that hop.
 
-The band table adds stereo RMS, stereo peak, and mono energy delta when the terminal is at least 88 columns. A narrower terminal keeps the compact Mid / Side / mono-retention / correlation table. One line under the table shows L, R, M, S, peak, crest, clips, and `MTI` (the experimental mono translation index). The flag list keeps four rows, and the overrun line is always present, so the panel does not grow when a flag or a counter appears. Audio buffer overruns and dropped telemetry records are counted separately.
+The band table adds stereo RMS, stereo peak, and mono energy delta when the terminal is at least 88 columns. A narrower terminal keeps the compact Mid / Side / mono-retention / correlation table. One line under the table shows L, R, M, S, peak, crest, clips, `MTI`, and `SCBI`. The gaps widen on a wider terminal. The flag list keeps four rows, and the overrun line is always present, so the panel does not grow when a flag or a counter appears. Audio buffer overruns and dropped telemetry records are counted separately.
 
 Disk logging is off unless you ask for it. `--log-dir` starts one session folder. `--log-interval` defaults to 1 second. `--label` is free-form text for the session and is not a station lookup.
 

@@ -298,9 +298,12 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
         },
         width=100,
     )
-    assert "SCBI 92.4 EXP" in panel
-    assert "SCBI —" in blank
+    scored_line = next(line for line in panel.splitlines() if "MTI" in line)
+    blank_line = next(line for line in blank.splitlines() if "MTI" in line)
+    assert "SCBI 92.4 EXP" in scored_line
+    assert "SCBI —" in blank_line
     assert "SCBI — EXP" not in blank
+    assert "    " in scored_line
     assert len(panel.splitlines()) == len(blank.splitlines())
     assert "scbi=92.4" in plain_live({"elapsed": 1, "mid_percent": 1, "side_percent": 1, "stereo_rms_dbfs": -12, "scbi": 92.4, "status": "LIVE"})
     assert "scbi=" not in plain_live({"elapsed": 1, "mid_percent": 1, "side_percent": 1, "stereo_rms_dbfs": -12, "scbi": None, "status": "LIVE"})

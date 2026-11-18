@@ -248,6 +248,15 @@ def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     assert "-48.0" in wide
     assert "-3.01" in wide
     assert "MTI 88.99" in wide
+    levels = next(line for line in wide.splitlines() if "MTI" in line)
+    assert "SCBI —" in levels
+    assert "    " in levels
+    shown = dict(state)
+    shown["scbi"] = 92.4
+    narrow_line = next(line for line in render_text(shown, width=80).splitlines() if "MTI" in line)
+    assert "MTI 88.99" in narrow_line
+    assert "SCBI 92.4" in narrow_line
+    assert "…" not in narrow_line
     assert "PEAK -6.0" in wide
     assert "CREST 9.0" in wide
     assert "CLIPS 0" in wide
