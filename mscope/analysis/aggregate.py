@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from mscope.decode.metadata import display_name
+from mscope.dsp.numbers import finite
 
 
 STAT_KEYS = (
@@ -195,9 +196,60 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
         "crest_factor_db": analysis.get("crest_factor_db"),
         "integrated_lufs": lufs.get("integrated_lufs"),
         "experimental_index": index.get("value") if isinstance(index, dict) else None,
+        "scbi": _scbi_score(report.get("scbi")),
         "warnings": [item.get("code") for item in report.get("warnings") or []],
         "root": None if root is None else str(root),
     }
+
+
+def scbi_summary(rows: list[dict]) -> dict:
+    """Aggregate experimental SCBI. Missing scores stay out of the distribution."""
+    scores: list[float] = []
+    missing = 0
+    for row in rows:
+        number = finite(row.get("scbi"))
+        if number is None:
+            missing += 1
+            continue
+        scores.append(number)
+    present = len(scores)
+    total = present + missing
+    coverage = None if total == 0 else 100.0 * present / total
+    if not scores:
+        stats = {
+            "mean": None,
+            "median": None,
+            "p10": None,
+            "p25": None,
+            "p75": None,
+            "p90": None,
+            "min": None,
+            "max": None,
+        }
+    else:
+        array = np.asarray(scores, dtype=np.float64)
+        stats = {
+            "mean": float(np.mean(array)),
+            "median": float(np.median(array)),
+            "p10": float(np.percentile(array, 10)),
+            "p25": float(np.percentile(array, 25)),
+            "p75": float(np.percentile(array, 75)),
+            "p90": float(np.percentile(array, 90)),
+            "min": float(np.min(array)),
+            "max": float(np.max(array)),
+        }
+    return {
+        "reports_with_scbi": present,
+        "reports_without_scbi": missing,
+        "coverage_percent": coverage,
+        **stats,
+    }
+
+
+def _scbi_score(value) -> float | None:
+    if isinstance(value, dict):
+        value = value.get("score")
+    return finite(value)
 
 
 def _identity(row: dict) -> dict:

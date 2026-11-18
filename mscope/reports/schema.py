@@ -109,6 +109,10 @@ REPORT_SCHEMA = {
             "type": ["object", "null"],
             "description": "EXPERIMENTAL — NOT A STANDARDIZED AUDIO METRIC",
         },
+        "scbi": {
+            "type": ["object", "null"],
+            "description": "experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0.",
+        },
         "metadata": {
             "type": "object",
             "description": "Embedded media tags. Canonical fields are normalized. raw keeps every non-binary tag.",
@@ -166,6 +170,10 @@ SUMMARY_SCHEMA = {
         "configuration_hash": {"type": "string"},
         "counts": {"type": "object"},
         "statistics": {"type": "object"},
+        "scbi_summary": {
+            "type": "object",
+            "description": "experimental SCBI over reports that include a score. Reports without SCBI are counted and omitted from the distribution.",
+        },
         "rankings": {"type": "object"},
         "failures": {"type": "array"},
     },

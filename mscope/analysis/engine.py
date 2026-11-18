@@ -12,6 +12,7 @@ import numpy as np
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
 from mscope.analysis.flags import evaluate_flags
+from mscope.analysis.scbi import compute_scbi
 from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
@@ -227,6 +228,9 @@ class StreamingAnalyzer:
             "dynamics": _dynamics(self, metrics),
             "phase": phase,
             "experimental_mono_translation_index": index,
+            "scbi": None
+            if self.levels is None
+            else compute_scbi(detail, fullband_silent=bool(metrics["silent"])),
             "timeline": timeline,
             "flags": flags,
             "warnings": [flag for flag in flags if flag["severity"] == "warning"],

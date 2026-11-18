@@ -127,6 +127,40 @@ EXPERIMENTAL — NOT A STANDARDIZED AUDIO METRIC
 
 Formula version `0.1.0` mixes bass, core, and presence retention with penalties for negative correlation and low-frequency Side energy. It does not penalize energy above 6 kHz, so a file can score 100 and still raise `HIGH HF MONO LOSS`. The weights are provisional and are expected to change after listening tests. The raw measurements remain the result that matters. Disable the index with `--no-experimental`.
 
+## Experimental SCBI
+
+SCBI is an experimental 0-100 index combining relative low-frequency presence with low-frequency Mid dominance, channel balance, and correlation.
+
+A high value means substantial, spatially stable low-frequency content that is strongly represented in the mono sum.
+
+It is not a standardized audio metric and is not an overall rating of mix quality.
+
+SCBI metric version `0.1.0`. The calibration below is provisional and can change in a later version after corpus analysis. A change of these constants requires a new SCBI version. This version is an engineering hypothesis, not a validated standard.
+
+Required bands, matched by frequency edges:
+
+```text
+sub bass      20–80 Hz     weight 0.65    presence floor -30 dB    ceiling -10 dB
+upper bass    80–250 Hz    weight 0.35    presence floor -24 dB    ceiling -8 dB
+```
+
+Presence for a band is the relative level, `band stereo RMS − full-band stereo RMS`, mapped from the floor to the ceiling onto 0–1 and clamped. The score uses that relative level, so attenuating or amplifying the whole program does not move SCBI. Absolute band RMS is still stored beside the score for diagnostics.
+
+```text
+bass presence = 0.65 * sub presence + 0.35 * upper-bass presence
+center        = weighted (Mid% / 100)
+balance       = weighted (1 - |E_L - E_R| / (E_L + E_R))
+phase         = weighted clamp((correlation + 1) / 2, 0, 1)
+spatial       = center * (0.75 + 0.25 * balance) * (0.75 + 0.25 * phase)
+SCBI          = clamp(100 * presence * spatial, 0, 100)
+```
+
+A null correlation uses phase 0.5. That neutral value is not a phase-cancellation penalty. Hard-panned bass is already reduced by the Mid fraction and the balance term.
+
+Silence in the full-band measurement makes SCBI null. A real program whose low-frequency presence is zero scores 0. A mono recording with almost no bass stays near 0. Wide content above the bass bands does not reduce the score.
+
+The live screen shows `SCBI 92.4 EXP` from the same rolling window as the band table. Each JSONL line carries the interval score only. Calibration is written once in `session.json`. Timeline windows do not include SCBI: those windows do not carry absolute band levels, and this version does not run a second filter pass to create them. Batch summaries count reports that have no SCBI separately and leave them out of the mean.
+
 ## Realtime path
 
 ```text

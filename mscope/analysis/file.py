@@ -156,5 +156,6 @@ def _file_summary(report: dict) -> dict:
         "side_mid_db": slim.get("side_mid_db"),
         "correlation": slim.get("correlation"),
         "mono_retention_percent": slim.get("mono_retention_percent"),
+        "scbi": slim.get("scbi"),
         "timeline_windows": 0 if not timeline else len(timeline),
     }

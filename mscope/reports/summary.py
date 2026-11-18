@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
-from mscope.analysis.aggregate import population, rankings, statistics
+from mscope.analysis.aggregate import population, rankings, scbi_summary, statistics
 from mscope.analysis.recordings import recording_links
 from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM, FINGERPRINT_NORMALIZATION
 from mscope.models.config import AnalysisConfig
@@ -57,6 +57,7 @@ def build_summary(batch: dict, config: AnalysisConfig) -> dict:
         ],
         "files": file_rows,
         "statistics": statistics(unique),
+        "scbi_summary": scbi_summary(successful),
         "statistics_note": (
             "Statistics count one row per decoded-audio fingerprint. "
             "Standard deviation is the sample standard deviation (ddof=1). It is 0 when count is 1."

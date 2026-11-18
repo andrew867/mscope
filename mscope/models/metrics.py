@@ -43,6 +43,11 @@ DEFINITIONS = {
         "bandpass of every sample. Mid percent, Side percent, correlation, coherence, and "
         "phase remain the Welch one-sided spectrum."
     ),
+    "scbi": (
+        "experimental SCBI 0.1.0. 100 * low-frequency presence * low-frequency spatial stability. "
+        "Presence uses relative band level, so a uniform gain change does not move the score. "
+        "It is not a standardized audio metric and it is not an overall rating of mix quality."
+    ),
 }
 
 

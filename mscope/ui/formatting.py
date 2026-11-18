@@ -114,6 +114,7 @@ def plain_report(report: dict) -> str:
         f"stereo_rms_dbfs: {num(analysis.get('stereo_rms_dbfs'))}",
         f"stereo_peak_dbfs: {num(analysis.get('stereo_peak_dbfs'))}",
         f"mono_energy_delta_db: {num(analysis.get('mono_energy_delta_db'))}",
+        f"scbi: {_scbi_plain(report.get('scbi'))}",
         f"sample_peak_dbfs: {num(analysis.get('sample_peak_dbfs'))}",
         f"clip_count: {analysis.get('clip_count')}",
         f"silence_percent: {num(analysis.get('silence_percent'))}",
@@ -137,6 +138,12 @@ def plain_report(report: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _scbi_plain(value) -> str:
+    if isinstance(value, dict):
+        value = value.get("score")
+    return num(value, 1)
+
+
 def _recording_line(block: dict) -> str:
     if block.get("fingerprint"):
         items = block.get("items")
@@ -153,5 +160,15 @@ def plain_live(state: dict) -> str:
         f"corr_i={num(state.get('correlation_instant'), 3)} "
         f"corr_r={num(state.get('correlation_rolling'), 3)} "
         f"rms={num(state.get('stereo_rms_dbfs'))} "
+        f"{_scbi_live(state)}"
         f"status={state.get('status')}"
     )
+
+
+def _scbi_live(state: dict) -> str:
+    value = state.get("scbi")
+    if isinstance(value, dict):
+        value = value.get("score")
+    if value is None:
+        return ""
+    return f"scbi={float(value):.1f} "

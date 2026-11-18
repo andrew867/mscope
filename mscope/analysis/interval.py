@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from mscope.analysis.scbi import compute_scbi
 from mscope.dsp.correlation import correlation_from_sums
 from mscope.dsp.energy import EnergyAccumulator, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
@@ -97,6 +98,7 @@ class IntervalMeter:
             "interval_frames": frames,
             "overall": _overall(metrics),
             "bands": bands,
+            "scbi": compute_scbi(bands, fullband_silent=bool(metrics["silent"])),
         }
         self._pending = 0
         self._reset()

@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
+from mscope.analysis.scbi import scbi_metadata
 from mscope.dsp.levels import BAND_FILTER_ORDER
 from mscope.dsp.numbers import sanitize
 from mscope.reports.json_writer import write_json
@@ -54,6 +55,7 @@ class LiveLog:
         self.source = dict(source)
         self.config = config
         self.bands = bands
+        self.scbi = scbi_metadata()
         self.session_id = uuid.uuid4().hex
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         root = Path(log_dir)
@@ -174,6 +176,7 @@ class LiveLog:
             "analyzer": {"name": ANALYZER_NAME, "version": __version__},
             "config": self.config,
             "bands": self.bands,
+            "scbi": self.scbi,
             "levels": {
                 "filter": "butterworth",
                 "order": BAND_FILTER_ORDER,

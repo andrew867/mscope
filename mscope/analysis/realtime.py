@@ -15,6 +15,7 @@ import numpy as np
 from mscope import SCHEMA_VERSION
 from mscope.analysis.engine import StreamingAnalyzer
 from mscope.analysis.interval import IntervalMeter
+from mscope.analysis.scbi import compute_scbi, fullband_silent, scbi_compact
 from mscope.capture.base import AudioSource
 from mscope.capture.ring_buffer import RingBuffer
 from mscope.dsp.correlation import correlation
@@ -212,6 +213,7 @@ def _offer_interval(live_log: LiveLog, interval: dict, analyzer: StreamingAnalyz
         },
         "overall": interval["overall"],
         "bands": interval["bands"],
+        "scbi": scbi_compact(interval.get("scbi")),
     }
     live_log.offer(record)
 
@@ -258,6 +260,8 @@ def _snapshot(
             extra = overlay.get(edge_key(float(band["low_hz"]), float(band["high_hz"])))
             if extra:
                 band.update(extra)
+    scored = compute_scbi(model["bands"], fullband_silent=fullband_silent(report.get("analysis")))
+    model["scbi"] = None if scored is None else scored.get("score")
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)
     model["correlation_rolling"] = report["analysis"].get("correlation")
@@ -297,6 +301,7 @@ def _waiting(capture) -> dict:
         "clip_count": 0,
         "flags": [],
         "experimental": None,
+        "scbi": None,
         "overruns": 0,
         "logging": False,
         "telemetry_dropped": 0,

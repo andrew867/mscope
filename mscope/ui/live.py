@@ -42,6 +42,7 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
         "clip_count": analysis.get("clip_count"),
         "flags": report.get("flags") or [],
         "experimental": report.get("experimental_mono_translation_index"),
+        "scbi": _scbi_score(report.get("scbi")),
         "overruns": source.get("overruns") or 0,
     }
 
@@ -82,9 +83,10 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     columns = width if width is not None else shutil.get_terminal_size(fallback=(120, 24)).columns
     bands = band_table(state.get("bands") or [], width=columns)
     levels = _levels_line(state)
+    scbi = _scbi_line(state)
     notes = _notes(state.get("flags") or [])
     counters = _counters(state)
-    return Panel(Group(header, body, bands, levels, notes, counters), title="MSCOPE", border_style="white")
+    return Panel(Group(header, body, bands, levels, scbi, notes, counters), title="MSCOPE", border_style="white")
 
 
 def render_text(state: dict, width: int = 100) -> str:
@@ -117,6 +119,23 @@ def _levels_line(state: dict) -> Text:
         f"MTI {mti}"
     )
     return Text(line, no_wrap=True, overflow="ellipsis")
+
+
+def _scbi_score(value) -> float | None:
+    if isinstance(value, dict):
+        value = value.get("score")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _scbi_line(state: dict) -> Text:
+    score = _scbi_score(state.get("scbi"))
+    shown = "—" if score is None else f"{score:.1f} EXP"
+    return Text(f"SCBI {shown}", no_wrap=True, overflow="ellipsis")
 
 
 def _notes(flags: list[dict]) -> Text:
