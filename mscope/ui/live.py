@@ -12,6 +12,9 @@ from rich.text import Text
 from mscope.ui.formatting import bar, clock, plain_number
 from mscope.ui.tables import band_table
 
+# Flag rows stay reserved so a new warning cannot resize the panel.
+FLAG_ROWS = 4
+
 
 def display_from_report(report: dict, *, header: str, elapsed: float | None = None, status: str = "FILE") -> dict:
     analysis = report["analysis"]
@@ -44,13 +47,12 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
 
 
 def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType:
-    header = Text.assemble(
-        (state.get("header") or "MSCOPE", "bold"),
-        "\n",
-        f"elapsed  {clock(state.get('elapsed'))}",
-        "                         ",
-        (f"status  {state.get('status') or 'LIVE'}", "bold"),
+    header = Text(no_wrap=True, overflow="ellipsis")
+    header.append(state.get("header") or "MSCOPE", style="bold")
+    header.append(
+        f"\nelapsed  {clock(state.get('elapsed'))}                         status  "
     )
+    header.append(state.get("status") or "LIVE", style="bold")
     body = Table.grid(expand=True, padding=(0, 1))
     body.add_column(ratio=1)
     body.add_row(_meter("MID", state.get("mid_percent"), "green"))
@@ -79,33 +81,10 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     body.add_row(corr_line)
     columns = width if width is not None else shutil.get_terminal_size(fallback=(120, 24)).columns
     bands = band_table(state.get("bands") or [], width=columns)
-    levels = Text(
-        "L {l} dBFS   R {r}   M {m}   S {s}\nPEAK {p}   CREST {c}   CLIPS {clips}".format(
-            l=plain_number(state.get("left_rms_dbfs"), 1),
-            r=plain_number(state.get("right_rms_dbfs"), 1),
-            m=plain_number(state.get("mid_rms_dbfs"), 1),
-            s=plain_number(state.get("side_rms_dbfs"), 1),
-            p=plain_number(state.get("sample_peak_dbfs"), 1),
-            c="—" if state.get("crest_factor_db") is None else f"{state['crest_factor_db']:.1f} dB",
-            clips=state.get("clip_count") if state.get("clip_count") is not None else "—",
-        )
-    )
+    levels = _levels_line(state)
     notes = _notes(state.get("flags") or [])
-    experimental = _experimental(state.get("experimental"))
-    notes_lines = [
-        "Mono retention is the Mid energy fraction of a conventional mono fold, not perceived loudness.",
-        "Band RMS and peak are absolute stereo level. Mid % alone does not say how much energy is there.",
-    ]
-    if state.get("overruns"):
-        notes_lines.append(f"buffer overruns {state['overruns']}")
-    if state.get("logging"):
-        notes_lines.append(f"telemetry records dropped {int(state.get('telemetry_dropped') or 0)}")
-        notes_lines.append(f"telemetry write errors {int(state.get('telemetry_errors') or 0)}")
-    footer = Text("\n".join(notes_lines))
-    parts = [header, body, bands, levels, notes, footer]
-    if experimental is not None:
-        parts.append(experimental)
-    return Panel(Group(*parts), title="MSCOPE", border_style="white")
+    counters = _counters(state)
+    return Panel(Group(header, body, bands, levels, notes, counters), title="MSCOPE", border_style="white")
 
 
 def render_text(state: dict, width: int = 100) -> str:
@@ -119,27 +98,59 @@ def _meter(label: str, percent: float | None, style: str) -> Text:
     return Text.assemble((f"{label:<4}", "bold"), " ", (bar(percent), style), "  ", shown)
 
 
+def _levels_line(state: dict) -> Text:
+    crest = state.get("crest_factor_db")
+    crest_text = "—" if crest is None else f"{float(crest):.1f}"
+    clips = state.get("clip_count")
+    clips_text = "—" if clips is None else str(clips)
+    index = state.get("experimental") or {}
+    value = index.get("value") if isinstance(index, dict) else None
+    mti = "—" if value is None else f"{float(value):.2f}"
+    line = (
+        f"L {plain_number(state.get('left_rms_dbfs'), 1)} "
+        f"R {plain_number(state.get('right_rms_dbfs'), 1)} "
+        f"M {plain_number(state.get('mid_rms_dbfs'), 1)} "
+        f"S {plain_number(state.get('side_rms_dbfs'), 1)} "
+        f"PEAK {plain_number(state.get('sample_peak_dbfs'), 1)} "
+        f"CREST {crest_text} "
+        f"CLIPS {clips_text} "
+        f"MTI {mti}"
+    )
+    return Text(line, no_wrap=True, overflow="ellipsis")
+
+
 def _notes(flags: list[dict]) -> Text:
+    """Always ``FLAG_ROWS`` lines. Extra flags collapse onto the last row."""
+    flags = list(flags or [])
+    lines: list[tuple[str, str]] = []
     if not flags:
-        return Text("no flags")
-    text = Text()
-    for flag in flags:
-        severity = flag.get("severity")
-        mark = "!" if severity in {"warning", "notice"} else "✓"
-        style = "yellow" if severity == "warning" else "white"
-        text.append(f"{mark} {flag.get('message')}\n", style=style)
+        lines.append(("no flags", ""))
+    else:
+        overflow = max(0, len(flags) - FLAG_ROWS)
+        shown = flags if overflow == 0 else flags[: FLAG_ROWS - 1]
+        for flag in shown:
+            severity = flag.get("severity")
+            mark = "!" if severity in {"warning", "notice"} else "✓"
+            style = "yellow" if severity == "warning" else ""
+            lines.append((f"{mark} {flag.get('message') or ''}", style))
+        if overflow:
+            lines.append((f"+{overflow} more", "yellow"))
+    while len(lines) < FLAG_ROWS:
+        lines.append((" ", ""))
+    text = Text(no_wrap=True, overflow="ellipsis")
+    for index, (line, style) in enumerate(lines):
+        if index:
+            text.append("\n")
+        text.append(line, style=style)
     return text
 
 
-def _experimental(index: dict | None) -> Text | None:
-    if not index:
-        return None
-    value = index.get("value")
-    shown = "—" if value is None else f"{value:.1f}"
-    return Text(
-        f"EXPERIMENTAL mono translation index {shown}  ·  NOT A STANDARDIZED AUDIO METRIC  ·  formula {index.get('formula_version')}",
-        style="yellow",
-    )
+def _counters(state: dict) -> Text:
+    parts = [f"overruns {int(state.get('overruns') or 0)}"]
+    if state.get("logging"):
+        parts.append(f"dropped {int(state.get('telemetry_dropped') or 0)}")
+        parts.append(f"errors {int(state.get('telemetry_errors') or 0)}")
+    return Text("   ".join(parts), no_wrap=True, overflow="ellipsis")
 
 
 def file_panel(report: dict) -> RenderableType:

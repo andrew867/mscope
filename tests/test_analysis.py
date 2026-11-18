@@ -50,12 +50,13 @@ def test_file_modes_match_the_signal_model(tmp_path):
 
     panel = render_text(display_from_report(mono, header="mono.wav"))
     assert "MID" in panel
-    assert "Mono retention" in panel
+    assert "MTI" in panel
+    assert "Mono retention is the Mid energy fraction" not in panel
     assert "musical core survives mono" not in panel
     assert "−∞" in panel
     wide_panel = render_text(display_from_report(wide, header="wide.wav"))
-    assert "EXPERIMENTAL" in wide_panel
-    assert "NOT A STANDARDIZED" in wide_panel
+    assert "MTI" in wide_panel
+    assert "NOT A STANDARDIZED" not in wide_panel
 
     assert anti["analysis"]["side_percent"] == pytest.approx(100.0, abs=0.05)
     assert anti["analysis"]["correlation"] == pytest.approx(-1.0, abs=1e-6)

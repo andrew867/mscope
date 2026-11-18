@@ -236,7 +236,7 @@ def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
         "crest_factor_db": 9.0,
         "clip_count": 0,
         "flags": [],
-        "experimental": None,
+        "experimental": {"value": 88.99, "formula_version": "0.1.0"},
         "overruns": 3,
         "logging": True,
         "telemetry_dropped": 2,
@@ -247,9 +247,23 @@ def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     assert "MONO Δ" in wide
     assert "-48.0" in wide
     assert "-3.01" in wide
-    assert "buffer overruns 3" in wide
-    assert "telemetry records dropped 2" in wide
-    assert "telemetry write errors 1" in wide
+    assert "MTI 88.99" in wide
+    assert "PEAK -6.0" in wide
+    assert "CREST 9.0" in wide
+    assert "CLIPS 0" in wide
+    assert "overruns 3" in wide
+    assert "dropped 2" in wide
+    assert "errors 1" in wide
+    assert "Mono retention is the Mid energy fraction" not in wide
+    assert "NOT A STANDARDIZED" not in wide
     narrow = render_text(state, width=70)
     assert "MONO RETAIN" in narrow
     assert "MONO Δ" not in narrow
+    quiet = dict(state)
+    quiet["flags"] = []
+    quiet["overruns"] = 0
+    quiet["logging"] = False
+    quiet["experimental"] = None
+    busy = dict(state)
+    busy["flags"] = [{"severity": "warning", "message": f"flag {index}"} for index in range(8)]
+    assert len(render_text(quiet, width=100).splitlines()) == len(render_text(busy, width=100).splitlines())
