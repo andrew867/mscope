@@ -58,6 +58,37 @@ DEFINITIONS = {
         "Diagnostic slices at 20-40, 40-60, 60-80, 80-120, and 120-250 Hz, plus sums of those energies. "
         "Energy density divides a slice's energy by its bandwidth because raw integrated energy grows with bandwidth."
     ),
+    "loudness": (
+        "ITU-R BS.1770-5 Annex 1 K-weighted programme loudness. "
+        "LUFS and LKFS are the same number. "
+        "Momentary is an ungated 400 ms block. Short-term is an ungated 3 s block. "
+        "Integrated is the gated start-to-stop value. A 10 s or 30 s rolling window is not Integrated. "
+        "dBFS is the sample peak. dBTP is the oversampled true peak. They are not interchangeable. "
+        "The profile, alignment level, meter reference, and display range do not change these measurements. "
+        "A numeric comparison with a target is not a certification of the meter."
+    ),
+    "lra": (
+        "EBU Tech 3342 loudness range, in LU. "
+        "It is the difference between the high and low percentiles of gated short-term loudness."
+    ),
+    "plr": "True peak in dBTP minus integrated loudness in LUFS. A derived MScope metric, not a BS.1770 requirement.",
+    "psr": (
+        "Minimum, over each 3 s short-term window, of that window's true peak in dBTP minus that window's "
+        "short-term loudness. A derived MScope metric. A smaller number is less headroom."
+    ),
+    "mono_fold": (
+        "Frequency-dependent mono fold-down attenuation. "
+        "Each band reuses mono_energy_delta_db, which is 10 log10(E_M / stereo_energy). "
+        "The slope is a least-squares line of that attenuation against log2 of the band center. "
+        "The primary slope starts at 250 Hz so low-frequency Side energy stays in its own fields. "
+        "Region values sum the energies and convert once. They are not an average of decibel values. "
+        "The Side gradient is fitted to Side percent on its own. "
+        "These are descriptions of the measured shape. They are not a score."
+    ),
+    "mono_retention_above_6k_pct": (
+        "Existing 6000-20000 Hz mono retention: 100 * spectral E_M / (spectral E_M + spectral E_S). "
+        "The denominator is spectral Mid plus Side energy, not loudness and not RMS."
+    ),
 }
 
 

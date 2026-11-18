@@ -150,6 +150,22 @@ REPORT_SCHEMA = {
             "type": ["object", "null"],
             "description": "Diagnostic 20-250 Hz measurements. Optional. Not part of the configuration hash.",
         },
+        "loudness": {
+            "type": ["object", "null"],
+            "description": (
+                "BS.1770-5 programme loudness and the selected profile's interpretation. "
+                "Optional. Absent when loudness is disabled. Not part of the configuration hash. "
+                "within_criterion is a numeric check, not a claim that the meter is certified. "
+                "LUFS and LKFS are the same number. dBFS is sample peak. dBTP is true peak."
+            ),
+        },
+        "mono_fold": {
+            "type": ["object", "null"],
+            "description": (
+                "Descriptive frequency-dependent mono fold-down attenuation, built from the existing "
+                "per-band measurements. Optional. Not a score and not part of the configuration hash."
+            ),
+        },
         "metadata": {
             "type": "object",
             "description": "Embedded media tags. Canonical fields are normalized. raw keeps every non-binary tag.",

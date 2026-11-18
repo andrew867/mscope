@@ -56,6 +56,8 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
         "scbi_reset_until": None,
         "low_frequency": low_frequency_display(report.get("low_frequency")),
         "overruns": source.get("overruns") or 0,
+        "loudness": report.get("loudness"),
+        "mono_fold": report.get("mono_fold"),
     }
 
 
@@ -99,8 +101,14 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     rows: list[RenderableType] = [header, body, bands, _LevelsLine(state)]
     if columns >= LF_LINE_MIN_WIDTH:
         rows.append(_LowFrequencyLine(state))
+        if state.get("mono_fold"):
+            rows.append(_FoldLine(state))
         if state.get("scbi_debug"):
             rows.append(_AttackDebugLine(state))
+    if state.get("loudness"):
+        rows.append(_LoudnessLine(state))
+        if state.get("loudness_page"):
+            rows.append(_LoudnessDetail(state))
     rows.extend((notes, counters))
     return Panel(Group(*rows), title="MSCOPE", border_style="white")
 
@@ -208,6 +216,173 @@ class _LowFrequencyLine:
             )
         )
         yield Text(text, no_wrap=True, overflow="ellipsis")
+
+
+class _LoudnessLine:
+    """One compact programme-loudness row. Absent unless a measurement is attached."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __rich_console__(self, console, options):
+        block = self.state.get("loudness") or {}
+        profile = block.get("profile") or {}
+        unit = profile.get("terminology") or "LUFS"
+        criterion = block.get("standard_criterion") or {}
+        status = criterion.get("status") if criterion.get("applies") else block.get("alignment_status")
+        text = "  ".join(
+            (
+                f"M {_level(block.get('momentary_lufs'))}",
+                f"S {_level(block.get('short_term_lufs'))}",
+                f"I {_level(block.get('integrated_lufs'))} {unit}",
+                f"LU {_level(block.get('integrated_relative_lu'), signed=True)}",
+                f"LRA {_level(block.get('lra_lu'))}",
+                f"PK {_level(block.get('sample_peak_dbfs'))} dBFS",
+                f"TP {_level(block.get('true_peak_dbtp'))} dBTP",
+                f"PLR {_level(block.get('plr_db'))}",
+                f"Δ {_level(block.get('target_delta_lu'), signed=True)}",
+                _status_label(status),
+            )
+        )
+        yield Text(text, no_wrap=True, overflow="ellipsis")
+
+
+class _LoudnessDetail:
+    """Expanded loudness page. Key O toggles it. The band table stays on screen."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __rich_console__(self, console, options):
+        block = self.state.get("loudness") or {}
+        profile = block.get("profile") or {}
+        span = profile.get("display_range") or {}
+        criterion = block.get("standard_criterion") or {}
+        reference = profile.get("meter_reference_lufs")
+        lines = [
+            (
+                f"profile {profile.get('profile_id')}  "
+                f"align {_level(profile.get('alignment_lufs'))} ({profile.get('alignment_source')})  "
+                f"ref {_level(reference)} ({profile.get('meter_reference_source')})  "
+                f"range {span.get('name')} -{span.get('below_lu')}..+{span.get('above_lu')} LU"
+            ),
+            (
+                f"maxM {_level(block.get('momentary_max_lufs'))}  "
+                f"maxS {_level(block.get('short_term_max_lufs'))}  "
+                f"PSR {_level(block.get('psr_db'))}  "
+                f"over 0/{_count(block.get('true_peak_over_0_count'))}  "
+                f"-1/{_count(block.get('true_peak_over_minus1_count'))}  "
+                f"-2/{_count(block.get('true_peak_over_minus2_count'))}  "
+                f"gate {_level(block.get('relative_gate_lufs'))}"
+            ),
+            _loudness_bar(block),
+            f"history {_spark(block.get('history_momentary_lufs') or [])}",
+            str(criterion.get("reason") or block.get("certification") or ""),
+        ]
+        for line in lines:
+            yield Text(line, no_wrap=True, overflow="ellipsis")
+
+
+class _FoldLine:
+    """One compact mono fold-down row. The band table remains the measurement."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __rich_console__(self, console, options):
+        block = self.state.get("mono_fold") or {}
+        text = (
+            f"FOLD HF-Core {_signed(block.get('mono_hf_minus_core_db'))} dB  "
+            f"SLOPE {_signed(block.get('mono_fold_slope_db_per_oct'))} dB/oct  "
+            f"R² {_r2(block.get('mono_fold_slope_r2'))}"
+        )
+        yield Text(text, no_wrap=True, overflow="ellipsis")
+
+
+def _level(value, signed: bool = False) -> str:
+    if value is None:
+        return "-inf" if not signed else "—"
+    if signed:
+        return f"{float(value):+.1f}"
+    return f"{float(value):.1f}"
+
+
+def _signed(value) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):+.2f}"
+
+
+def _r2(value) -> str:
+    if value is None:
+        return "—"
+    text = f"{abs(float(value)):.2f}"
+    if 0 <= float(value) < 1:
+        text = text.lstrip("0") or "0"
+    elif float(value) < 0:
+        text = "-" + text.lstrip("0")
+    return text
+
+
+def _count(value) -> str:
+    if value is None:
+        return "—"
+    return str(int(value))
+
+
+def _status_label(status) -> str:
+    labels = {
+        "within_criterion": "WITHIN",
+        "within_live_tolerance": "LIVE TOL",
+        "outside_criterion": "OUTSIDE",
+        "not_assessed": "NO CRITERION",
+        "incomplete": "INCOMPLETE",
+        "no_target": "NO TARGET",
+        "within": "WITHIN",
+        "above": "ABOVE",
+        "below": "BELOW",
+    }
+    return labels.get(status, "—")
+
+
+def _loudness_bar(block: dict) -> str:
+    profile = block.get("profile") or {}
+    span = profile.get("display_range") or {}
+    below = float(span.get("below_lu") or 18.0)
+    above = float(span.get("above_lu") or 9.0)
+    width = 21
+    cells = ["-"] * width
+
+    def place(value, mark: str) -> None:
+        if value is None:
+            return
+        lu = float(value) - float(profile.get("meter_reference_lufs") or 0.0)
+        fraction = (lu + below) / (below + above)
+        index = min(width - 1, max(0, int(round(fraction * (width - 1)))))
+        cells[index] = mark
+
+    place(profile.get("meter_reference_lufs"), "|")
+    place(block.get("momentary_lufs"), "M")
+    place(block.get("short_term_lufs"), "S")
+    place(block.get("integrated_lufs"), "I")
+    return "bar [" + "".join(cells) + "]  0 LU at the meter reference"
+
+
+def _spark(values: list) -> str:
+    finite = [float(value) for value in values if isinstance(value, (int, float))]
+    if not finite:
+        return "—"
+    low = min(finite)
+    high = max(finite)
+    span = high - low or 1.0
+    marks = "▁▂▃▄▅▆▇█"
+    drawn = []
+    for value in values:
+        if not isinstance(value, (int, float)):
+            drawn.append(" ")
+            continue
+        drawn.append(marks[min(7, int((float(value) - low) / span * 7))])
+    return "".join(drawn)
 
 
 class _AttackDebugLine:

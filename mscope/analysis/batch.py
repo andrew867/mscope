@@ -97,6 +97,8 @@ def run_batch(
     resume: bool = True,
     overwrite: bool = False,
     on_result=None,
+    loudness_setup=None,
+    measure_loudness_true_peak: bool = True,
 ) -> dict:
     root = Path(root).resolve()
     destination = Path(report_dir).resolve() if report_dir else default_report_dir(root).resolve()
@@ -146,7 +148,7 @@ def run_batch(
         try:
             if workers <= 1 or len(jobs) <= 1:
                 for index, job in enumerate(jobs, start=1):
-                    result = _analyze_job(job, config)
+                    result = _analyze_job(job, config, loudness_setup, measure_loudness_true_peak)
                     results.append(result)
                     record(result)
                     if on_result is not None:
@@ -157,7 +159,10 @@ def run_batch(
                 pool = _executor(workers)
                 futures = []
                 try:
-                    futures = [pool.submit(_analyze_job, job, config) for job in jobs]
+                    futures = [
+                        pool.submit(_analyze_job, job, config, loudness_setup, measure_loudness_true_peak)
+                        for job in jobs
+                    ]
                     done = 0
                     for future in as_completed(futures):
                         result = future.result()
@@ -332,7 +337,7 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _analyze_job(job: dict, config: AnalysisConfig) -> dict:
+def _analyze_job(job: dict, config: AnalysisConfig, loudness_setup=None, measure_loudness_true_peak: bool = True) -> dict:
     report_path = Path(job["report_path"])
     relative = job["relative_path"]
     if job["resume"] and report_path.is_file():
@@ -349,7 +354,12 @@ def _analyze_job(job: dict, config: AnalysisConfig) -> dict:
             slim["finished_at"] = job.get("finished_at")
             return slim
     try:
-        report = analyze_file(job["audio"], config, relative_path=relative)
+        options = {}
+        if loudness_setup is not None:
+            options["loudness_setup"] = loudness_setup
+        if not measure_loudness_true_peak:
+            options["measure_loudness_true_peak"] = False
+        report = analyze_file(job["audio"], config, relative_path=relative, **options)
         write_json(report_path, report)
     except Exception as exc:
         return {

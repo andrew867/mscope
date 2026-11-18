@@ -28,21 +28,60 @@ class SampleAccountingError(RuntimeError):
     """Raised when offline analysis cannot account for every decoded sample."""
 
 
-def analyze_file(path: str | Path, config: AnalysisConfig, relative_path: str | None = None) -> dict:
-    _engine, report = _analyze(path, config, relative_path)
+def analyze_file(
+    path: str | Path,
+    config: AnalysisConfig,
+    relative_path: str | None = None,
+    *,
+    loudness_setup=None,
+    measure_loudness_true_peak: bool = True,
+) -> dict:
+    _engine, report = _analyze(
+        path,
+        config,
+        relative_path,
+        loudness_setup=loudness_setup,
+        measure_loudness_true_peak=measure_loudness_true_peak,
+    )
     return report
 
 
-def analyze_with_temporal(path: str | Path, config: AnalysisConfig, relative_path: str | None = None):
+def analyze_with_temporal(
+    path: str | Path,
+    config: AnalysisConfig,
+    relative_path: str | None = None,
+    *,
+    loudness_setup=None,
+    measure_loudness_true_peak: bool = True,
+):
     """Return the report and the hop history so a tool can rescore other windows."""
-    return _analyze(path, config, relative_path)
+    return _analyze(
+        path,
+        config,
+        relative_path,
+        loudness_setup=loudness_setup,
+        measure_loudness_true_peak=measure_loudness_true_peak,
+    )
 
 
-def _analyze(path: str | Path, config: AnalysisConfig, relative_path: str | None):
+def _analyze(
+    path: str | Path,
+    config: AnalysisConfig,
+    relative_path: str | None,
+    *,
+    loudness_setup=None,
+    measure_loudness_true_peak: bool = True,
+):
     path = Path(path).resolve()
     reader = open_audio(path)
     try:
-        engine = StreamingAnalyzer(config, reader.info.sample_rate, reader.info.channels)
+        engine = StreamingAnalyzer(
+            config,
+            reader.info.sample_rate,
+            reader.info.channels,
+            loudness_setup=loudness_setup,
+            measure_loudness_true_peak=measure_loudness_true_peak,
+        )
         fingerprint = PcmFingerprint(reader.info.sample_rate)
         recording = RecordingFingerprint(reader.info.sample_rate, reader.info.channels)
         decoded = 0
@@ -166,6 +205,15 @@ def _file_summary(report: dict) -> dict:
         "side_mid_db": slim.get("side_mid_db"),
         "correlation": slim.get("correlation"),
         "mono_retention_percent": slim.get("mono_retention_percent"),
+        "mono_fold_slope_db_per_oct": slim.get("mono_fold_slope_db_per_oct"),
+        "mono_fold_slope_r2": slim.get("mono_fold_slope_r2"),
+        "mono_core_delta_db": slim.get("mono_core_delta_db"),
+        "mono_presence_delta_db": slim.get("mono_presence_delta_db"),
+        "mono_hf_delta_db": slim.get("mono_hf_delta_db"),
+        "mono_hf_minus_core_db": slim.get("mono_hf_minus_core_db"),
+        "side_gradient_pct_per_oct": slim.get("side_gradient_pct_per_oct"),
+        "side_gradient_r2": slim.get("side_gradient_r2"),
+        "mono_retention_above_6k_pct": slim.get("mono_retention_above_6k_pct"),
         "scbi": slim.get("scbi"),
         "timeline_windows": 0 if not timeline else len(timeline),
     }

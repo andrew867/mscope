@@ -158,6 +158,19 @@ def plain_report(report: dict) -> str:
         lines.append(f"experimental_notice: {index.get('notice')}")
     warning_codes = [item.get("code") for item in report.get("warnings") or []]
     lines.append("warnings: " + (", ".join(warning_codes) if warning_codes else "0"))
+    loudness = report.get("loudness") or {}
+    if loudness:
+        lines.append(f"integrated_lufs: {num(loudness.get('integrated_lufs'))}")
+        lines.append(f"loudness_true_peak_dbtp: {num(loudness.get('true_peak_dbtp'))}")
+        lines.append(f"lra_lu: {num(loudness.get('lra_lu'))}")
+        lines.append(f"target_delta_lu: {num(loudness.get('target_delta_lu'))}")
+        lines.append(f"loudness_status: {(loudness.get('standard_criterion') or {}).get('status')}")
+    fold = report.get("mono_fold") or {}
+    if fold:
+        lines.append(f"mono_fold_slope_db_per_oct: {num(fold.get('mono_fold_slope_db_per_oct'), 4)}")
+        lines.append(f"mono_hf_minus_core_db: {num(fold.get('mono_hf_minus_core_db'), 4)}")
+        lines.append(f"side_gradient_pct_per_oct: {num(fold.get('side_gradient_pct_per_oct'), 4)}")
+        lines.append(f"mono_retention_above_6k_pct: {num(fold.get('mono_retention_above_6k_pct'))}")
     return "\n".join(lines) + "\n"
 
 
@@ -187,6 +200,14 @@ def _recording_line(block: dict) -> str:
 
 
 def plain_live(state: dict) -> str:
+    loudness = ""
+    block = state.get("loudness") or {}
+    if block:
+        loudness = (
+            f"M={num(block.get('momentary_lufs'), 1)} "
+            f"S={num(block.get('short_term_lufs'), 1)} "
+            f"I={num(block.get('integrated_lufs'), 1)} "
+        )
     return (
         f"t={num(state.get('elapsed'), 1)} "
         f"mid={num(state.get('mid_percent'))} "
@@ -195,6 +216,7 @@ def plain_live(state: dict) -> str:
         f"corr_i={num(state.get('correlation_instant'), 3)} "
         f"corr_r={num(state.get('correlation_rolling'), 3)} "
         f"rms={dbfs(state.get('stereo_rms_dbfs'), 2)} "
+        f"{loudness}"
         f"{_scbi_live(state)}"
         f"status={state.get('status')}"
     )

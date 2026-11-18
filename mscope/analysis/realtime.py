@@ -28,6 +28,7 @@ from mscope.dsp.numbers import db_to_amplitude
 from mscope.models.config import AnalysisConfig
 from mscope.reports.json_writer import dumps, write_json
 from mscope.reports.live_log import LiveLog, timestamp
+from mscope.loudness.profiles import cycle_profile, interpret, toggle_display_range
 from mscope.ui.formatting import plain_live, plain_report
 from mscope.ui.live import display_from_report, render_dashboard
 
@@ -52,10 +53,19 @@ def run_realtime(
     log_queue_size: int = 8,
     log_stall_seconds: float = 0.0,
     debug: bool = False,
+    loudness_setup=None,
+    measure_loudness_true_peak: bool = True,
 ) -> dict:
     capture.probe()
     ring = RingBuffer(max(int(capture.sample_rate * 4), 8192), capture.channels)
-    analyzer = StreamingAnalyzer(config, capture.sample_rate, capture.channels)
+    analyzer = StreamingAnalyzer(
+        config,
+        capture.sample_rate,
+        capture.channels,
+        loudness_setup=loudness_setup,
+        measure_loudness_true_peak=measure_loudness_true_peak,
+    )
+    analyzer.loudness_context = "live"
     display_config = config.with_updates(lufs=False, true_peak=False, include_timeline=False)
     stop = threading.Event()
     state: dict = {"snapshot": _waiting(capture), "scbi_debug": bool(debug)}
@@ -198,6 +208,13 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
                 if state.pop("reset_scbi", False):
                     analyzer.reset_scbi_history()
                     state["scbi_reset_until"] = time.monotonic() + 3.0
+                if state.pop("reset_loudness", False) and analyzer.loudness is not None:
+                    analyzer.loudness.reset()
+                if state.pop("cycle_loudness_profile", False):
+                    analyzer.loudness_setup = cycle_profile(analyzer.loudness_setup)
+                if state.pop("toggle_loudness_range", False):
+                    analyzer.loudness_setup = toggle_display_range(analyzer.loudness_setup)
+                loudness_page = bool(state.get("loudness_page"))
             analyzer.process(left, right)
             rolling_levels.add(analyzer.last_level_hop)
             history.append(left, right)
@@ -210,6 +227,7 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
                 ring,
                 live_log,
                 rolling_levels,
+                loudness_page,
             )
             with lock:
                 snapshot["scbi_reset_until"] = state.get("scbi_reset_until")
@@ -288,6 +306,7 @@ def _snapshot(
     ring: RingBuffer,
     live_log: LiveLog | None = None,
     rolling_levels: RollingLevelWindow | None = None,
+    loudness_page: bool = False,
 ) -> dict:
     left, right = history.last(history.count)
     header = capture.description
@@ -359,6 +378,9 @@ def _snapshot(
         dropped, errors = live_log.counters()
         model["telemetry_dropped"] = dropped
         model["telemetry_errors"] = errors
+    if analyzer.loudness is not None:
+        model["loudness"] = interpret(analyzer.loudness.measurement(), analyzer.loudness_setup, context="live")
+    model["loudness_page"] = bool(loudness_page)
     return model
 
 
@@ -503,6 +525,18 @@ def _watch_reset(stop: threading.Event, state: dict, lock: threading.Lock, termi
             if key in {"r", "R"}:
                 with lock:
                     state["reset_scbi"] = True
+            elif key in {"l", "L"}:
+                with lock:
+                    state["reset_loudness"] = True
+            elif key in {"p", "P"}:
+                with lock:
+                    state["cycle_loudness_profile"] = True
+            elif key == "9":
+                with lock:
+                    state["toggle_loudness_range"] = True
+            elif key in {"o", "O"}:
+                with lock:
+                    state["loudness_page"] = not bool(state.get("loudness_page"))
             elif key == "\x03":
                 # The byte shows up when ISIG is off. Treat it as Ctrl-C.
                 with lock:

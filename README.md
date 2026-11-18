@@ -51,6 +51,8 @@ mscope live --device 3
 mscope loopback --device "Speakers"
 mscope file "song.flac"
 mscope file "song.flac" --timeline --json song.analysis.json
+mscope loudness file "song.flac" --profile ebu --json result.json
+mscope loudness batch "D:\Music\Test Set" --profile itu --workers auto
 mscope batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
 mscope compare track-a.json track-b.json
 ```
@@ -105,6 +107,8 @@ mono energy delta = 10 log10(E_M / stereo energy) = 10 log10(Mid% / 100)
 
 Mono energy delta is the gap between the stereo energy and the Mid component. It is not the electrical gain of a raw `L+R` sum. `100%` Mid is `0 dB`, `90%` is about `-0.46 dB`, `80%` is about `-0.97 dB`, and `50%` is about `-3.01 dB`. A silent measurement is JSON `null` and the live screen shows `-inf`. The same thing happens to a level below `-150 dB`: filter leakage can come out as `-544 dB` or `-2334 dB`, and that is not a level. An undefined ratio, such as correlation with one channel at zero, stays null and the screen shows `—`.
 
+The same per-band mono delta is also described as a shape. `mono_fold_slope_db_per_oct` is a least-squares line from 250 Hz upward, and `mono_hf_minus_core_db` compares the high-frequency bands with the musical core by summing energy rather than averaging decibels. Low-frequency Side energy stays in its own fields. See `docs/mono-fold.md`. This is a measurement of the shape. It is not a score, and it does not by itself identify a production technique.
+
 `stereo_peak_dbfs` is the same number as the existing `sample_peak_dbfs`.
 
 Absolute band RMS, peak, energy, crest, relative level, and mono energy delta are measured on a 4th-order Butterworth bandpass of every sample in the measurement. Mid percent, Side percent, correlation, coherence, and phase stay on the Welch spectrum, so their formulas are unchanged. Relative band level is band stereo RMS minus full-band stereo RMS over those same samples. The filters are not a perfect split of the spectrum, so there is no "percent of the spectrum" field.
@@ -115,7 +119,9 @@ Default bands are sub, bass, low-mid, mid, presence, brilliance, and air, from 2
 
 Flags such as `STRONG ANTI-PHASE CONTENT` and `LOW-FREQUENCY SIDE ENERGY` use thresholds stored in the report. Change one with `--threshold lf-side-percent=5`.
 
-Loudness, when enabled, is ITU-R BS.1770-style K-weighted LUFS. It stays in the dynamics section so it cannot be confused with Mid energy.
+Loudness, when enabled, is an ITU-R BS.1770-5 measurement. LUFS and LKFS are the same number. It is separate from Mid energy. The profile, the alignment level, the meter reference, and the display range are separate choices. A custom target is not labeled EBU R 128 or ATSC A/85 compliance, and a number near a published target does not certify the meter. See `docs/loudness.md`.
+
+`mscope loudness file` and `mscope loudness batch` measure a file or a folder without the spectral analysis. The default profile is `itu`, which has no compliance target. `--profile ebu` uses -23.0 LUFS and -1 dBTP. `--profile atsc` uses the A/85 broadcast defaults of -24 LKFS and -2 dBTP. `nab` and `calm` are aliases of that ATSC profile, not a second algorithm. `--no-loudness-true-peak` skips the BS.1770 true-peak pass on an ordinary file or batch. The older `--true-peak` flag still controls only the resample estimate stored on `dynamics`.
 
 ## Experimental index
 

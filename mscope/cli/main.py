@@ -47,6 +47,9 @@ class CommandParser(argparse.ArgumentParser):
             "mscope compare": "mscope compare track-a.json track-b.json",
             "mscope live": "mscope live --device 3",
             "mscope loopback": 'mscope loopback --device "Speakers"',
+            "mscope loudness": 'mscope loudness file "song.flac" --profile ebu',
+            "mscope loudness file": 'mscope loudness file "song.flac" --profile ebu --json result.json',
+            "mscope loudness batch": 'mscope loudness batch "D:\\Music\\Test Set" --profile itu --workers auto',
         }
         print(f"Error: {message}", file=sys.stderr)
         print(f"  {examples.get(self.prog, 'mscope --help')}", file=sys.stderr)
@@ -115,6 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     shared.add_argument("--clip-threshold", type=float, default=0.999, help="Absolute sample level counted as a clip")
     shared.add_argument("--true-peak", action="store_true", help="Estimate true peak with 4x resampling")
     shared.add_argument("--no-lufs", action="store_true", help="Skip K-weighted loudness")
+    _loudness_arguments(shared, disable_flag="--no-loudness-true-peak")
     shared.add_argument("--no-experimental", action="store_true", help="Skip the experimental mono translation index")
     shared.add_argument(
         "--timeline",
@@ -189,6 +193,51 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--dry-run", action="store_true", help="List the files that would be analyzed")
     batch.add_argument("--quiet", "-q", action="store_true", help="Hide per-file progress")
     batch.set_defaults(func=cmd_batch)
+
+    loudness = sub.add_parser(
+        "loudness",
+        help="Measure programme loudness without a spectral analysis",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            '  mscope loudness file "song.flac" --profile ebu\n'
+            '  mscope loudness file "song.flac" --profile atsc --json result.json\n'
+            '  mscope loudness batch "D:\\Music\\Test Set" --profile itu --workers auto --jsonl loudness.jsonl\n'
+        ),
+    )
+    loudness_sub = loudness.add_subparsers(dest="loudness_command", required=True, parser_class=CommandParser)
+    loudness_file = loudness_sub.add_parser(
+        "file",
+        help="Measure one file",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='Examples:\n  mscope loudness file "song.flac" --profile ebu\n  mscope loudness file "song.flac" --json - --profile house --alignment-lufs -16\n',
+    )
+    loudness_file.add_argument("path")
+    _loudness_arguments(loudness_file, disable_flag="--no-true-peak")
+    loudness_file.add_argument("--json", default=None, help="Write the JSON record to this path, or - for stdout")
+    loudness_file.add_argument("--plain", action="store_true")
+    loudness_file.set_defaults(func=cmd_loudness_file)
+    loudness_batch = loudness_sub.add_parser(
+        "batch",
+        help="Measure a folder. Raw measurements are reused when only the profile changes.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            '  mscope loudness batch "D:\\Music\\Test Set" --profile itu\n'
+            '  mscope loudness batch ./music --profile ebu --workers auto --csv loudness.csv\n'
+            "  mscope loudness batch ./music --no-recursive --no-true-peak\n"
+        ),
+    )
+    loudness_batch.add_argument("path")
+    _loudness_arguments(loudness_batch, disable_flag="--no-true-peak")
+    loudness_batch.add_argument("--recursive", action=argparse.BooleanOptionalAction, default=True)
+    loudness_batch.add_argument("--include", default=DEFAULT_INCLUDE)
+    loudness_batch.add_argument("--exclude", default=None)
+    loudness_batch.add_argument("--workers", default="auto", help="auto, or a worker count. auto uses up to 4.")
+    loudness_batch.add_argument("--jsonl", default=None, help="Journal path. Default: loudness.status.jsonl in the source folder.")
+    loudness_batch.add_argument("--csv", default=None)
+    loudness_batch.add_argument("--quiet", "-q", action="store_true")
+    loudness_batch.set_defaults(func=cmd_loudness_batch)
 
     compare = sub.add_parser("compare", help="Compare two JSON reports", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope compare track-a.json track-b.json\n  mscope compare track-a.json track-b.json --json diff.json\n  mscope compare track-a.json track-b.json --plain\n")
     compare.add_argument("left")
@@ -311,6 +360,8 @@ def cmd_live(args: argparse.Namespace) -> int:
         pretty=args.pretty,
         refresh_hz=args.refresh,
         debug=bool(args.debug),
+        loudness_setup=_loudness_setup(args),
+        measure_loudness_true_peak=_measure_loudness_true_peak(args),
         **log_options,
     )
     return 0
@@ -342,6 +393,8 @@ def cmd_loopback(args: argparse.Namespace) -> int:
         pretty=args.pretty,
         refresh_hz=args.refresh,
         debug=bool(args.debug),
+        loudness_setup=_loudness_setup(args),
+        measure_loudness_true_peak=_measure_loudness_true_peak(args),
         **log_options,
     )
     return 0
@@ -363,7 +416,12 @@ def cmd_file(args: argparse.Namespace) -> int:
         for key in ("path", "decoder", "sample_rate", "channels", "frames", "duration_seconds", "subtype", "bit_depth", "sha256"):
             print(f"{key}: {info.get(key)}")
         return 0
-    report = analyze_file(path, _config(args, timeline=_timeline_enabled(args, default=True)))
+    report = analyze_file(
+        path,
+        _config(args, timeline=_timeline_enabled(args, default=True)),
+        loudness_setup=_loudness_setup(args),
+        measure_loudness_true_peak=_measure_loudness_true_peak(args),
+    )
     if args.json == "-":
         sys.stdout.write(dumps(report))
         sys.stderr.write(plain_report(report))
@@ -440,6 +498,8 @@ def cmd_batch(args: argparse.Namespace) -> int:
         resume=not args.overwrite,
         overwrite=args.overwrite,
         on_result=on_result,
+        loudness_setup=_loudness_setup(args),
+        measure_loudness_true_peak=_measure_loudness_true_peak(args),
     )
     summary = build_summary(batch, config)
     write_json(summary_path, summary)
@@ -497,6 +557,126 @@ def cmd_compare(args: argparse.Namespace) -> int:
     if args.json and args.json != "-":
         print(f"report: {args.json}")
     return 0
+
+
+def _loudness_arguments(parser: argparse.ArgumentParser, *, disable_flag: str) -> None:
+    parser.add_argument(
+        "--loudness-profile",
+        "--profile",
+        dest="loudness_profile",
+        default="itu",
+        help="itu, ebu, atsc, atsc-streaming, nab, calm, or house. Default itu has no compliance target.",
+    )
+    parser.add_argument("--alignment-lufs", type=float, default=None, help="Alignment level. This does not rename the profile.")
+    parser.add_argument("--meter-reference-lufs", type=float, default=None, help="Level that reads 0 LU. Independent of the alignment.")
+    parser.add_argument("--display-range", default=None, help="ebu+9, ebu+18, or custom")
+    parser.add_argument("--display-below", type=float, default=None, help="LU below the meter reference when the range is custom")
+    parser.add_argument("--display-above", type=float, default=None, help="LU above the meter reference when the range is custom")
+    parser.add_argument("--house-name", default=None)
+    parser.add_argument("--true-peak-limit", dest="true_peak_limit_dbtp", type=float, default=None)
+    parser.add_argument("--alignment-tolerance", dest="alignment_tolerance_lu", type=float, default=None)
+    parser.add_argument(disable_flag, action="store_true", help="Skip the BS.1770 true-peak measurement")
+
+
+def _loudness_setup(args: argparse.Namespace):
+    from mscope.loudness.profiles import setup_from_names
+
+    return setup_from_names(
+        getattr(args, "loudness_profile", None) or "itu",
+        alignment_lufs=getattr(args, "alignment_lufs", None),
+        meter_reference_lufs=getattr(args, "meter_reference_lufs", None),
+        display=getattr(args, "display_range", None),
+        display_below=getattr(args, "display_below", None),
+        display_above=getattr(args, "display_above", None),
+        true_peak_limit_dbtp=getattr(args, "true_peak_limit_dbtp", None),
+        alignment_tolerance_lu=getattr(args, "alignment_tolerance_lu", None),
+        house_name=getattr(args, "house_name", None),
+    )
+
+
+def _measure_loudness_true_peak(args: argparse.Namespace) -> bool:
+    if getattr(args, "no_loudness_true_peak", False) or getattr(args, "no_true_peak", False):
+        return False
+    return True
+
+
+def _worker_count(value: str) -> int:
+    if str(value).strip().lower() == "auto":
+        return max(1, min(4, os.cpu_count() or 1))
+    count = int(value)
+    if count < 1:
+        raise ValueError("--workers must be at least 1. mscope loudness batch ./music --workers auto")
+    return count
+
+
+def cmd_loudness_file(args: argparse.Namespace) -> int:
+    from mscope.loudness.analyze import analyze_loudness_path, format_loudness
+
+    path = Path(args.path)
+    if not path.is_file():
+        print(f"Error: File not found: {path}", file=sys.stderr)
+        print('  mscope loudness file "song.flac" --profile ebu', file=sys.stderr)
+        return 2
+    record = analyze_loudness_path(path, _loudness_setup(args), measure_true_peak=_measure_loudness_true_peak(args))
+    text = format_loudness(record)
+    if args.json == "-":
+        sys.stdout.write(dumps(record))
+        sys.stderr.write(text)
+    else:
+        if args.json:
+            write_json(args.json, record)
+        sys.stdout.write(text)
+        if args.json:
+            print(f"report: {args.json}")
+    return 0 if record.get("ok") else 1
+
+
+def cmd_loudness_batch(args: argparse.Namespace) -> int:
+    from mscope.loudness.analyze import run_loudness_batch
+
+    root = Path(args.path)
+    if not root.is_dir():
+        print(f"Error: Folder not found: {root}", file=sys.stderr)
+        print('  mscope loudness batch "D:\\Music\\Test Set" --profile itu', file=sys.stderr)
+        return 2
+    try:
+        workers = _worker_count(args.workers)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    def on_result(record: dict, done: int, total: int) -> None:
+        if args.quiet:
+            return
+        name = record.get("relative_path") or record.get("source_path")
+        if record.get("ok"):
+            skipped = " reused" if record.get("skipped") else ""
+            print(f"[{done}/{total}] ok {name} I={record.get('integrated_lufs')}{skipped}", file=sys.stderr)
+        else:
+            print(f"[{done}/{total}] FAIL {name}: {record.get('error')}", file=sys.stderr)
+
+    result = run_loudness_batch(
+        root,
+        _loudness_setup(args),
+        recursive=bool(args.recursive),
+        include=args.include,
+        exclude=args.exclude,
+        workers=workers,
+        measure_true_peak=_measure_loudness_true_peak(args),
+        jsonl_path=Path(args.jsonl) if args.jsonl else None,
+        csv_path=Path(args.csv) if args.csv else None,
+        on_result=on_result,
+    )
+    summary = result["summary"]
+    print(f"files: {summary['files']}")
+    print(f"ok: {summary['ok']}")
+    print(f"failed: {summary['failed']}")
+    print(f"reused: {summary['skipped']}")
+    print(f"journal: {result['journal']}")
+    if result.get("csv"):
+        print(f"csv: {result['csv']}")
+    print(f"implementation: {summary['implementation']}")
+    return 1 if summary["failed"] else 0
 
 
 def _timeline_enabled(args: argparse.Namespace, default: bool) -> bool:

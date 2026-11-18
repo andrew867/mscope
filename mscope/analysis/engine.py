@@ -19,7 +19,9 @@ from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
 from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, apply_low_frequency_levels
+from mscope.dsp.fold import mono_fold_report
 from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
+from mscope.loudness.profiles import interpret, setup_from_names
 from mscope.dsp.numbers import amplitude_dbfs, db_to_amplitude, mean_square_dbfs
 from mscope.dsp.phase import anti_phase_duration, minimum_correlation
 from mscope.dsp.spectrum import WelchAccumulator, measure_band, side_distribution
@@ -37,6 +39,8 @@ class StreamingAnalyzer:
         *,
         track_levels: bool = True,
         boundary_silence_seconds: float | None = None,
+        loudness_setup=None,
+        measure_loudness_true_peak: bool = True,
     ) -> None:
         if sample_rate <= 0:
             raise ValueError("Sample rate must be positive")
@@ -84,7 +88,13 @@ class StreamingAnalyzer:
         self._rms_long = BlockSeries(self.sample_rate, config.rms_long_seconds)
         self._timeline = BlockSeries(self.sample_rate, config.timeline_seconds) if config.include_timeline else None
         self._timeline_cursor = 0
-        self.loudness = LoudnessMeter(self.sample_rate) if config.lufs else None
+        self.loudness_setup = loudness_setup or setup_from_names("itu")
+        self.loudness_context = "file"
+        self.loudness = (
+            LoudnessMeter(self.sample_rate, measure_true_peak=bool(measure_loudness_true_peak))
+            if config.lufs
+            else None
+        )
         self.true_peak = TruePeakTracker(config.true_peak_oversample) if config.true_peak else None
         self._closed = False
 
@@ -112,7 +122,7 @@ class StreamingAnalyzer:
         if self._timeline is not None:
             self._timeline.push(left, right, lambda l, r, duration: _timeline_record(l, r, duration, self.config))
         if self.loudness is not None:
-            self.loudness.push(left, right)
+            self.loudness.push(left, right, mono=self.channel_mode == "mono")
         if self.true_peak is not None:
             self.true_peak.push(left, right)
 
@@ -258,6 +268,10 @@ class StreamingAnalyzer:
             "phase": phase,
             "experimental_mono_translation_index": index,
             "low_frequency": low_frequency,
+            "loudness": None
+            if self.loudness is None
+            else interpret(self.loudness.measurement(), self.loudness_setup, context=self.loudness_context),
+            "mono_fold": mono_fold_report(detail, bass, hypothesis),
             "scbi": None if self.temporal is None else self.temporal.file_score(),
             "scbi_v031": None if self.temporal is None else self.temporal.file_v031(),
             "scbi_legacy": None
@@ -286,6 +300,8 @@ class StreamingAnalyzer:
             self._timeline.finish(lambda l, r, duration: _timeline_record(l, r, duration, self.config), fraction)
         if self.true_peak is not None:
             self.true_peak.finish()
+        if self.loudness is not None:
+            self.loudness.finish()
         self._closed = True
 
 
