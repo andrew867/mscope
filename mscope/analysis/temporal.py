@@ -8,6 +8,7 @@ the programme is still active.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,14 +18,32 @@ from mscope.analysis.scbi import (
     ACTIVITY_EXIT_DBFS,
     BASS_PRESENT_CHARACTER,
     BASS_STRONG_CHARACTER,
+    ENVELOPE_OCCUPANCY_ANCHORS,
+    ENVELOPE_PRESENT,
+    ENVELOPE_STRONG,
+    ENVELOPE_WEIGHTS,
+    EVENT_HOLD,
+    EVENT_START,
+    FLOOR_CANDIDATES,
     HOP_SECONDS,
     INTEGRATION_SECONDS,
     OCCUPANCY_ANCHORS,
+    PHRASE_FLOOR,
+    PHRASE_SECONDS,
+    PROGRAMME_FLOOR,
+    PROGRAMME_SECONDS,
+    PROGRAMME_WARMUP_SECONDS,
+    PROGRAMME_WINDOWS_SECONDS,
+    QUALIFYING_ANCHORS,
+    RELEASE_CANDIDATES,
+    RELEASE_SECONDS,
+    SCBI_V031_VERSION,
     SCBI_V03_VERSION,
     STRONG_OCCUPANCY_ANCHORS,
     TEMPORAL_WEIGHTS,
     WARMUP_MIN_SECONDS,
     frame_bass_character,
+    scbi_v031_metadata,
     scbi_v03_metadata,
     spatial_stability_from_bands,
     spectral_character,
@@ -43,10 +62,19 @@ class _Hop:
     spatial: float | None
     energy: float
     segment: int
+    share: float
+    deep_presence: float
+    deepest_presence: float
+    envelope: float
+    phrase: float
 
 
 class BassTemporal:
-    """Active-programme hop history for SCBI 0.3."""
+    """Hop history for the programme index and the phrase diagnostics.
+
+    Pause does not append a hop, so the envelope does not decay and the
+    programme memory does not age. A bass-free verse does append low values.
+    """
 
     def __init__(self, sample_rate: int, hop_frames: int, silence_amplitude: float, clip_threshold: float) -> None:
         self.sample_rate = int(sample_rate)
@@ -71,6 +99,16 @@ class BassTemporal:
             _spatial_bands(edges, full_rms, self.silence_amplitude, self.clip_threshold)
         )
         energy = finite((low_frequency.get("energies") or {}).get("20-120"))
+        share = finite(low_frequency.get("deep_sub_share"))
+        envelope = _next_envelope(
+            0.0 if not self._hops else self._hops[-1].envelope,
+            float(spectral),
+            self.hop_seconds,
+            RELEASE_SECONDS,
+        )
+        width = max(1, int(round(PHRASE_SECONDS / self.hop_seconds)))
+        recent = [hop.envelope for hop in self._hops[-width + 1 :]]
+        recent.append(envelope)
         self._hops.append(
             _Hop(
                 frame=float(frame),
@@ -78,30 +116,69 @@ class BassTemporal:
                 spatial=None if spatial is None else spatial["spatial_stability"],
                 energy=0.0 if energy is None else float(energy),
                 segment=self._segment,
+                share=0.0 if share is None else float(share),
+                deep_presence=float(_components.get("deep_sub_presence") or 0.0),
+                deepest_presence=float(_components.get("deepest_sub_presence") or 0.0),
+                envelope=envelope,
+                phrase=_envelope_persistence(recent),
             )
         )
 
+    def reset(self) -> None:
+        """Drop programme memory. The next active hop starts a new track."""
+        self._hops.clear()
+        self._active = False
+        self._segment += 1
+
     def current(self) -> dict:
-        """Score of the current integration window. Pause leaves this unchanged."""
-        window = self._window(self._hops, INTEGRATION_SECONDS)
-        return _score_window(window, self.hop_seconds, total_active=self.active_seconds)
+        """Slow programme estimate. Pause leaves the population unchanged."""
+        window = self._window(self._hops, PROGRAMME_SECONDS)
+        return _programme(window, self.hop_seconds, total_active=self.active_seconds)
 
     def compact(self) -> dict:
-        """Live record for the integration window. Calibration stays in the session file."""
-        window = self._window(self._hops, INTEGRATION_SECONDS)
-        return _temporal_dict(window, self.hop_seconds, len(window) * self.hop_seconds)
+        """Phrase diagnostics for the live line. Calibration stays in the session file."""
+        window = self._window(self._hops, PHRASE_SECONDS)
+        return _phrase_dict(window, self.hop_seconds, len(window) * self.hop_seconds)
+
+    def programme_view(self) -> dict:
+        """Slow statistics for the memory currently on screen."""
+        return _programme_stats(self._window(self._hops, PROGRAMME_SECONDS), self.hop_seconds, self.active_seconds)
+
+    def instant(self) -> dict:
+        """Fast spectral character of the latest active hop. This is not the index."""
+        if not self._hops:
+            return {"spectral_character": None, "frame_bass_character": None}
+        hop = self._hops[-1]
+        return {"spectral_character": hop.spectral, "frame_bass_character": hop.frame}
 
     def file_score(self) -> dict:
-        """Median of the valid rolling windows, plus that distribution."""
+        """Whole-song programme index, plus the trajectory of the slow memory."""
+        scored = _programme(self._hops, self.hop_seconds, total_active=self.active_seconds)
+        scored["rolling"] = _distribution(self._trajectory())
+        scored["calibration"] = scbi_v031_metadata()
+        return scored
+
+    def file_programme(self) -> dict:
+        """Slow statistics for the whole song."""
+        return _programme_stats(self._hops, self.hop_seconds, self.active_seconds)
+
+    def file_temporal(self) -> dict:
+        """Phrase-scale diagnostics over the whole song, including raw frames."""
+        return _phrase_dict(self._hops, self.hop_seconds, self.active_seconds)
+
+    def legacy_score(self) -> dict:
+        """SCBI 0.3.0, median of raw-frame windows. The formula is unchanged."""
         scores, chosen = self._rolling(INTEGRATION_SECONDS)
         if not scores:
-            empty = _empty_score(self.active_seconds)
+            empty = _empty_legacy(self.active_seconds)
             empty["rolling"] = _empty_distribution()
             empty["calibration"] = scbi_v03_metadata()
+            empty["role"] = "legacy"
             return empty
         median = float(np.median(np.asarray(scores, dtype=np.float64)))
         return {
             "version": SCBI_V03_VERSION,
+            "role": "legacy",
             "experimental": True,
             "score": median,
             "warming": self.active_seconds + 1e-9 < INTEGRATION_SECONDS,
@@ -112,24 +189,71 @@ class BassTemporal:
             "calibration": scbi_v03_metadata(),
         }
 
-    def file_temporal(self) -> dict:
-        """Whole-programme diagnostics. The rolling score still uses the integration window."""
-        return _temporal_dict(self._hops, self.hop_seconds, self.active_seconds)
-
     def distribution(self, window_seconds: float) -> dict:
-        """Rolling-score summary for one integration length. Does not filter audio."""
+        """SCBI 0.3.0 rolling summary. Does not filter audio."""
         scores, chosen = self._rolling(float(window_seconds))
         window = self._window(self._hops, float(window_seconds))
         return {
             "integration_seconds": float(window_seconds),
+            "version": SCBI_V03_VERSION,
             "score": None if not scores else float(np.median(np.asarray(scores, dtype=np.float64))),
             "warming": self.active_seconds + 1e-9 < float(window_seconds),
             "spectral_character": None if chosen is None else chosen["spectral_character"],
             "temporal_persistence": None if chosen is None else chosen["temporal_persistence"],
             "spatial_stability": None if chosen is None else chosen["spatial_stability"],
             "rolling": _distribution(scores),
-            "window": _temporal_dict(window, self.hop_seconds, len(window) * self.hop_seconds),
+            "window": _phrase_dict(window, self.hop_seconds, len(window) * self.hop_seconds),
         }
+
+    def programme_window(
+        self,
+        window_seconds: float,
+        *,
+        release: float = RELEASE_SECONDS,
+        phrase_floor: float = PHRASE_FLOOR,
+        programme_floor: float = PROGRAMME_FLOOR,
+    ) -> dict:
+        """Programme index using one memory length. Recomputes the envelope; no filtering."""
+        count = max(1, int(round(float(window_seconds) / self.hop_seconds)))
+        preroll = max(1, int(round(3.0 / self.hop_seconds)))
+        if len(self._hops) <= count:
+            chosen = self._hops
+            drop = 0
+        else:
+            begin = max(0, len(self._hops) - count - preroll)
+            chosen = self._hops[begin:]
+            drop = len(chosen) - count
+        return _programme_recompute(
+            chosen,
+            self.hop_seconds,
+            release=release,
+            phrase_floor=phrase_floor,
+            programme_floor=programme_floor,
+            drop=drop,
+            total_active=self.active_seconds,
+        )
+
+    def grid(self) -> list[dict]:
+        """Release, floor, and slow-window scores from hops that already exist."""
+        rows = []
+        for release in RELEASE_CANDIDATES:
+            for floor in FLOOR_CANDIDATES:
+                for window in PROGRAMME_WINDOWS_SECONDS:
+                    scored = self.programme_window(
+                        window,
+                        release=release,
+                        phrase_floor=floor,
+                        programme_floor=floor,
+                    )
+                    rows.append(
+                        {
+                            "release": release,
+                            "floor": floor,
+                            "window": window,
+                            "score": scored.get("score"),
+                        }
+                    )
+        return rows
 
     @property
     def active_seconds(self) -> float:
@@ -185,6 +309,24 @@ class BassTemporal:
         if best.get("score") is None:
             best = chosen
         return scores, best
+
+    def _trajectory(self) -> list[float]:
+        """Slow-memory scores along the song. Not the primary index."""
+        if not self._hops:
+            return []
+        stride = max(1, int(round(2.0 / self.hop_seconds)))
+        minimum = max(1, int(round(PROGRAMME_WARMUP_SECONDS / self.hop_seconds)))
+        width = max(1, int(round(PROGRAMME_SECONDS / self.hop_seconds)))
+        scores = []
+        for end in range(minimum, len(self._hops) + 1, stride):
+            scored = _programme(
+                self._hops[max(0, end - width) : end],
+                self.hop_seconds,
+                total_active=end * self.hop_seconds,
+            )
+            if scored.get("score") is not None:
+                scores.append(float(scored["score"]))
+        return scores
 
 
 def _score_window(hops: list[_Hop], hop_seconds: float, *, total_active: float) -> dict:
@@ -265,42 +407,6 @@ def _spatial_mean(hops: list[_Hop]) -> float | None:
     if weight <= 0.0:
         return None
     return float(sum(energy * spatial for energy, spatial in weighted) / weight)
-
-
-def _temporal_dict(hops: list[_Hop], hop_seconds: float, total_active: float) -> dict:
-    seconds = len(hops) * hop_seconds
-    frames = [hop.frame for hop in hops]
-    energies = [hop.energy for hop in hops]
-    array = np.asarray(frames, dtype=np.float64) if frames else np.zeros(0)
-    energy = np.asarray(energies, dtype=np.float64) if energies else np.zeros(0)
-    runs = _run_seconds(hops, hop_seconds)
-    p50 = _energy_db(energy, 50) if energy.size else None
-    p90 = _energy_db(energy, 90) if energy.size else None
-    p95 = _energy_db(energy, 95) if energy.size else None
-    contrast = None if p50 is None or p90 is None else p90 - p50
-    return {
-        "integration_seconds": INTEGRATION_SECONDS,
-        "hop_seconds": hop_seconds or HOP_SECONDS,
-        "active_history_seconds": total_active,
-        "history_target_seconds": INTEGRATION_SECONDS,
-        "history_fill_fraction": _fill(total_active),
-        "warming": total_active + 1e-9 < INTEGRATION_SECONDS,
-        "bass_occupancy": None if array.size == 0 else float(np.mean(array >= BASS_PRESENT_CHARACTER)),
-        "strong_bass_occupancy": None if array.size == 0 else float(np.mean(array >= BASS_STRONG_CHARACTER)),
-        "frame_character_mean": None if array.size == 0 else float(np.mean(array)),
-        "frame_character_p25": None if array.size == 0 else float(np.percentile(array, 25)),
-        "frame_character_median": None if array.size == 0 else float(np.median(array)),
-        "frame_character_p75": None if array.size == 0 else float(np.percentile(array, 75)),
-        "frame_character_p90": None if array.size == 0 else float(np.percentile(array, 90)),
-        "median_bass_run_seconds": runs[0],
-        "p75_bass_run_seconds": runs[1],
-        "longest_bass_run_seconds": runs[2],
-        "lf_temporal_p50_db": p50,
-        "lf_temporal_p90_db": p90,
-        "lf_temporal_p95_db": p95,
-        "lf_pulse_contrast_db": contrast,
-        "observed_seconds": seconds,
-    }
 
 
 def _run_seconds(hops: list[_Hop], hop_seconds: float) -> tuple[float, float, float]:
@@ -391,6 +497,433 @@ def _empty_score(active_seconds: float) -> dict:
         "history_target_seconds": INTEGRATION_SECONDS,
         "history_fill_fraction": _fill(active_seconds),
     }
+
+
+def _next_envelope(previous: float, value: float, hop_seconds: float, release: float) -> float:
+    if value >= previous:
+        return float(value)
+    decay = math.exp(-hop_seconds / release) if release > 0.0 else 0.0
+    held = previous * decay
+    return float(value if value > held else held)
+
+
+def _envelopes(values: np.ndarray, hop_seconds: float, release: float) -> np.ndarray:
+    out = np.empty(len(values), dtype=np.float64)
+    previous = 0.0
+    for index, value in enumerate(values):
+        previous = _next_envelope(previous, float(value), hop_seconds, release)
+        out[index] = previous
+    return out
+
+
+def _envelope_persistence(values) -> float:
+    array = np.asarray(values, dtype=np.float64)
+    if array.size == 0:
+        return 0.0
+    occupancy = float(np.mean(array >= ENVELOPE_PRESENT))
+    strong = float(np.mean(array >= ENVELOPE_STRONG))
+    parts = {
+        "envelope_median": float(np.median(array)),
+        "envelope_p25": float(np.percentile(array, 25)),
+        "occupancy_score": _smooth_range(occupancy, ENVELOPE_OCCUPANCY_ANCHORS),
+        "strong_occupancy_score": _smooth_range(strong, ENVELOPE_OCCUPANCY_ANCHORS),
+    }
+    value = sum(ENVELOPE_WEIGHTS[name] * parts[name] for name in ENVELOPE_WEIGHTS)
+    return 0.0 if value < 0.0 else 1.0 if value > 1.0 else float(value)
+
+
+def _phrase_track(envelope: np.ndarray, hop_seconds: float) -> np.ndarray:
+    width = max(1, int(round(PHRASE_SECONDS / hop_seconds)))
+    out = np.empty(len(envelope), dtype=np.float64)
+    for index in range(len(envelope)):
+        begin = 0 if index + 1 <= width else index + 1 - width
+        out[index] = _envelope_persistence(envelope[begin : index + 1])
+    return out
+
+
+def _programme(hops: list[_Hop], hop_seconds: float, *, total_active: float) -> dict:
+    if not hops:
+        return _empty_programme(0.0, total_active)
+    spectral = np.asarray([hop.spectral for hop in hops], dtype=np.float64)
+    envelope = np.asarray([hop.envelope for hop in hops], dtype=np.float64)
+    phrase = np.asarray([hop.phrase for hop in hops], dtype=np.float64)
+    return _programme_arrays(
+        hops,
+        spectral,
+        envelope,
+        phrase,
+        hop_seconds,
+        phrase_floor=PHRASE_FLOOR,
+        programme_floor=PROGRAMME_FLOOR,
+        total_active=total_active,
+        release=RELEASE_SECONDS,
+    )
+
+
+def _programme_recompute(
+    hops: list[_Hop],
+    hop_seconds: float,
+    *,
+    release: float,
+    phrase_floor: float,
+    programme_floor: float,
+    drop: int,
+    total_active: float,
+) -> dict:
+    if not hops:
+        return _empty_programme(0.0, total_active)
+    spectral = np.asarray([hop.spectral for hop in hops], dtype=np.float64)
+    envelope = _envelopes(spectral, hop_seconds, release)
+    phrase = _phrase_track(envelope, hop_seconds)
+    start = min(max(0, drop), len(hops))
+    return _programme_arrays(
+        hops[start:],
+        spectral[start:],
+        envelope[start:],
+        phrase[start:],
+        hop_seconds,
+        phrase_floor=phrase_floor,
+        programme_floor=programme_floor,
+        total_active=total_active,
+        release=release,
+    )
+
+
+def _programme_arrays(
+    hops: list[_Hop],
+    spectral: np.ndarray,
+    envelope: np.ndarray,
+    phrase: np.ndarray,
+    hop_seconds: float,
+    *,
+    phrase_floor: float,
+    programme_floor: float,
+    total_active: float,
+    release: float,
+) -> dict:
+    seconds = len(hops) * hop_seconds
+    base = _empty_programme(seconds, total_active)
+    base["release_seconds"] = release
+    if seconds + 1e-9 < PROGRAMME_WARMUP_SECONDS or len(hops) == 0:
+        return base
+    demonstrated = (
+        0.40 * float(np.percentile(spectral, 75))
+        + 0.35 * float(np.percentile(spectral, 90))
+        + 0.25 * float(np.median(envelope))
+    )
+    if demonstrated < 0.0:
+        demonstrated = 0.0
+    elif demonstrated > 1.0:
+        demonstrated = 1.0
+    phrase_evidence = (
+        0.45 * float(np.median(phrase))
+        + 0.35 * float(np.mean(phrase))
+        + 0.20 * float(np.percentile(phrase, 25))
+    )
+    qualifying = float(np.mean(envelope >= ENVELOPE_PRESENT))
+    phrase_factor = _bounded_factor(phrase_evidence, phrase_floor)
+    programme_factor = _bounded_factor(_normalize(qualifying, QUALIFYING_ANCHORS), programme_floor)
+    temporal_factor = phrase_factor * programme_factor
+    spatial = _spatial_qualified(hops, spectral)
+    if demonstrated <= 0.0:
+        score = 0.0
+    elif spatial is None:
+        score = None
+    else:
+        score = clamp(100.0 * demonstrated * spatial * temporal_factor, 0.0, 100.0)
+    events = _events(spectral, [hop.segment for hop in hops], hop_seconds)
+    base.update(
+        {
+            "score": score,
+            "warming": seconds + 1e-9 < PROGRAMME_SECONDS,
+            "spectral_character": demonstrated,
+            "spatial_stability": spatial,
+            "temporal_persistence": phrase_evidence,
+            "phrase_factor": phrase_factor,
+            "programme_factor": programme_factor,
+            "temporal_factor": temporal_factor,
+            "bass_occupancy": qualifying,
+            "strong_bass_occupancy": float(np.mean(envelope >= ENVELOPE_STRONG)),
+            "bass_event_rate_hz": events["bass_event_rate_hz"],
+            "median_bass_gap_seconds": events["median_bass_gap_seconds"],
+            "lf_pulse_contrast_db": _pulse_contrast([hop.energy for hop in hops]),
+        }
+    )
+    return base
+
+
+def _empty_programme(seconds: float, total_active: float) -> dict:
+    return {
+        "version": SCBI_V031_VERSION,
+        "experimental": True,
+        "score": None,
+        "warming": True,
+        "spectral_character": None,
+        "spatial_stability": None,
+        "temporal_persistence": None,
+        "phrase_factor": None,
+        "programme_factor": None,
+        "temporal_factor": None,
+        "active_history_seconds": seconds,
+        "history_target_seconds": PROGRAMME_SECONDS,
+        "history_fill_fraction": _fill_of(seconds, PROGRAMME_SECONDS),
+        "release_seconds": RELEASE_SECONDS,
+        "bass_occupancy": None,
+        "strong_bass_occupancy": None,
+        "bass_event_rate_hz": None,
+        "median_bass_gap_seconds": None,
+        "lf_pulse_contrast_db": None,
+        "total_active_seconds": total_active,
+    }
+
+
+def _programme_stats(hops: list[_Hop], hop_seconds: float, total_active: float) -> dict:
+    seconds = len(hops) * hop_seconds
+    stats = {
+        "history_seconds": seconds,
+        "target_seconds": PROGRAMME_SECONDS,
+        "active_seconds": total_active,
+        "history_fill_fraction": _fill_of(seconds, PROGRAMME_SECONDS),
+        "warming": seconds + 1e-9 < PROGRAMME_SECONDS,
+        "release_seconds": RELEASE_SECONDS,
+        "spectral_median": None,
+        "spectral_p25": None,
+        "spectral_p75": None,
+        "spectral_p90": None,
+        "envelope_median": None,
+        "envelope_p25": None,
+        "deep_sub_share_median": None,
+        "deep_sub_share_p75": None,
+        "deep_sub_presence_occupancy": None,
+        "deepest_sub_presence_occupancy": None,
+        "spatial_median": None,
+        "spatial_p25": None,
+        "medium_persistence_median": None,
+        "medium_persistence_p25": None,
+        "qualifying_bass_fraction": None,
+        "strong_bass_fraction": None,
+        "bass_event_rate_hz": None,
+        "median_bass_gap_seconds": None,
+        "p90_bass_gap_seconds": None,
+        "lf_pulse_contrast_db": None,
+    }
+    if not hops:
+        return stats
+    spectral = np.asarray([hop.spectral for hop in hops], dtype=np.float64)
+    envelope = np.asarray([hop.envelope for hop in hops], dtype=np.float64)
+    phrase = np.asarray([hop.phrase for hop in hops], dtype=np.float64)
+    share = np.asarray([hop.share for hop in hops], dtype=np.float64)
+    deep = np.asarray([hop.deep_presence for hop in hops], dtype=np.float64)
+    deepest = np.asarray([hop.deepest_presence for hop in hops], dtype=np.float64)
+    spatial = _spatial_samples(hops, spectral)
+    events = _events(spectral, [hop.segment for hop in hops], hop_seconds)
+    stats.update(
+        {
+            "spectral_median": float(np.median(spectral)),
+            "spectral_p25": float(np.percentile(spectral, 25)),
+            "spectral_p75": float(np.percentile(spectral, 75)),
+            "spectral_p90": float(np.percentile(spectral, 90)),
+            "envelope_median": float(np.median(envelope)),
+            "envelope_p25": float(np.percentile(envelope, 25)),
+            "deep_sub_share_median": float(np.median(share)),
+            "deep_sub_share_p75": float(np.percentile(share, 75)),
+            "deep_sub_presence_occupancy": float(np.mean(deep >= 0.5)),
+            "deepest_sub_presence_occupancy": float(np.mean(deepest >= 0.5)),
+            "spatial_median": None if spatial.size == 0 else float(np.median(spatial)),
+            "spatial_p25": None if spatial.size == 0 else float(np.percentile(spatial, 25)),
+            "medium_persistence_median": float(np.median(phrase)),
+            "medium_persistence_p25": float(np.percentile(phrase, 25)),
+            "qualifying_bass_fraction": float(np.mean(envelope >= ENVELOPE_PRESENT)),
+            "strong_bass_fraction": float(np.mean(envelope >= ENVELOPE_STRONG)),
+            "bass_event_rate_hz": events["bass_event_rate_hz"],
+            "median_bass_gap_seconds": events["median_bass_gap_seconds"],
+            "p90_bass_gap_seconds": events["p90_bass_gap_seconds"],
+            "lf_pulse_contrast_db": _pulse_contrast([hop.energy for hop in hops]),
+        }
+    )
+    return stats
+
+
+def _phrase_dict(hops: list[_Hop], hop_seconds: float, total_active: float) -> dict:
+    seconds = len(hops) * hop_seconds
+    frames = np.asarray([hop.frame for hop in hops], dtype=np.float64) if hops else np.zeros(0)
+    spectral = np.asarray([hop.spectral for hop in hops], dtype=np.float64) if hops else np.zeros(0)
+    envelope = np.asarray([hop.envelope for hop in hops], dtype=np.float64) if hops else np.zeros(0)
+    runs = _run_seconds(hops, hop_seconds)
+    events = _events(spectral, [hop.segment for hop in hops], hop_seconds) if hops else _events([], [], hop_seconds)
+    pulse = _pulse_contrast([hop.energy for hop in hops]) if hops else None
+
+    def raw(percentile: float | None, reducer) -> float | None:
+        if frames.size == 0:
+            return None
+        return float(reducer(frames) if percentile is None else np.percentile(frames, percentile))
+
+    def env(percentile: float) -> float | None:
+        if envelope.size == 0:
+            return None
+        return float(np.percentile(envelope, percentile))
+
+    return {
+        "integration_seconds": PHRASE_SECONDS,
+        "release_seconds": RELEASE_SECONDS,
+        "hop_seconds": hop_seconds or HOP_SECONDS,
+        "active_history_seconds": total_active,
+        "history_target_seconds": PHRASE_SECONDS,
+        "history_fill_fraction": _fill_of(seconds, PHRASE_SECONDS),
+        "warming": seconds + 1e-9 < PHRASE_SECONDS,
+        "raw_frame_mean": raw(None, np.mean),
+        "raw_frame_p25": raw(25, None),
+        "raw_frame_median": raw(50, None),
+        "raw_frame_p75": raw(75, None),
+        "raw_frame_p90": raw(90, None),
+        "frame_character_mean": raw(None, np.mean),
+        "frame_character_p25": raw(25, None),
+        "frame_character_median": raw(50, None),
+        "frame_character_p75": raw(75, None),
+        "frame_character_p90": raw(90, None),
+        "envelope_mean": None if envelope.size == 0 else float(np.mean(envelope)),
+        "envelope_p25": env(25),
+        "envelope_median": env(50),
+        "envelope_p75": env(75),
+        "envelope_p90": env(90),
+        "raw_bass_occupancy": None if frames.size == 0 else float(np.mean(frames >= BASS_PRESENT_CHARACTER)),
+        "bass_occupancy": None if envelope.size == 0 else float(np.mean(envelope >= ENVELOPE_PRESENT)),
+        "strong_bass_occupancy": None if envelope.size == 0 else float(np.mean(envelope >= ENVELOPE_STRONG)),
+        "temporal_persistence": None if not hops else float(hops[-1].phrase),
+        "median_bass_run_seconds": runs[0],
+        "p75_bass_run_seconds": runs[1],
+        "longest_bass_run_seconds": runs[2],
+        "lf_pulse_contrast_db": pulse,
+        "observed_seconds": seconds,
+        **events,
+    }
+
+
+def _events(spectral, segments, hop_seconds: float) -> dict:
+    durations: list[int] = []
+    gaps: list[int] = []
+    active = False
+    length = 0
+    gap = 0
+    segment = None
+    armed = False
+    just_closed = False
+    for value, current in zip(spectral, segments):
+        if active and current == segment and float(value) >= EVENT_HOLD:
+            length += 1
+            continue
+        if active:
+            durations.append(length)
+            active = False
+            armed = True
+            gap = 0
+            just_closed = True
+        if current != segment:
+            armed = False
+            gap = 0
+            just_closed = False
+            segment = current
+        if armed:
+            if just_closed:
+                just_closed = False
+            else:
+                gap += 1
+        if float(value) >= EVENT_START:
+            if armed and gap > 0:
+                gaps.append(gap)
+            active = True
+            length = 1
+            segment = current
+            armed = False
+            gap = 0
+        else:
+            segment = current
+    if active:
+        durations.append(length)
+    span = len(spectral) * hop_seconds
+    return {
+        "bass_event_count": len(durations),
+        "bass_event_rate_hz": None if span <= 0.0 else len(durations) / span,
+        "median_bass_gap_seconds": _sample_stat(gaps, hop_seconds, 50),
+        "p75_bass_gap_seconds": _sample_stat(gaps, hop_seconds, 75),
+        "p90_bass_gap_seconds": _sample_stat(gaps, hop_seconds, 90),
+        "median_bass_event_seconds": _sample_stat(durations, hop_seconds, 50),
+        "p75_bass_event_seconds": _sample_stat(durations, hop_seconds, 75),
+    }
+
+
+def _sample_stat(samples: list[int], hop_seconds: float, percentile: float) -> float | None:
+    if not samples:
+        return None
+    return float(np.percentile(np.asarray(samples, dtype=np.float64) * hop_seconds, percentile))
+
+
+def _pulse_contrast(energies) -> float | None:
+    energy = np.asarray(energies, dtype=np.float64) if len(energies) else np.zeros(0)
+    if energy.size == 0:
+        return None
+    median = _energy_db(energy, 50)
+    upper = _energy_db(energy, 90)
+    if median is None or upper is None:
+        return None
+    return upper - median
+
+
+def _spatial_qualified(hops: list[_Hop], spectral: np.ndarray) -> float | None:
+    chosen = [hop for hop, value in zip(hops, spectral) if hop.spatial is not None and value >= ENVELOPE_PRESENT]
+    if chosen:
+        return _spatial_mean(chosen)
+    return _spatial_mean(hops)
+
+
+def _spatial_samples(hops: list[_Hop], spectral: np.ndarray) -> np.ndarray:
+    values = [
+        hop.spatial
+        for hop, value in zip(hops, spectral)
+        if hop.spatial is not None and value >= ENVELOPE_PRESENT
+    ]
+    if not values:
+        values = [hop.spatial for hop in hops if hop.spatial is not None]
+    return np.asarray(values, dtype=np.float64)
+
+
+def _bounded_factor(evidence: float, floor: float) -> float:
+    if evidence < 0.0:
+        evidence = 0.0
+    elif evidence > 1.0:
+        evidence = 1.0
+    shaped = evidence * evidence * (3.0 - 2.0 * evidence)
+    return float(floor + (1.0 - floor) * shaped)
+
+
+def _normalize(value: float, anchors: tuple[float, float]) -> float:
+    low, high = anchors
+    span = high - low
+    if span <= 0.0:
+        return 0.0
+    scaled = (value - low) / span
+    if scaled < 0.0:
+        return 0.0
+    if scaled > 1.0:
+        return 1.0
+    return float(scaled)
+
+
+def _fill_of(seconds: float, target: float) -> float:
+    if target <= 0.0:
+        return 0.0
+    ratio = seconds / target
+    if ratio < 0.0:
+        return 0.0
+    if ratio > 1.0:
+        return 1.0
+    return float(ratio)
+
+
+def _empty_legacy(active_seconds: float) -> dict:
+    empty = _empty_score(active_seconds)
+    empty["role"] = "legacy"
+    return empty
 
 
 def _fill(seconds: float) -> float:

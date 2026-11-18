@@ -12,7 +12,7 @@ from mscope.analysis.engine import StreamingAnalyzer
 from mscope.analysis.file import _file_summary
 from mscope.analysis.interval import IntervalMeter
 from mscope.analysis.realtime import _offer_interval
-from mscope.analysis.scbi import SCBI_VERSION, compute_scbi, scbi_compact, scbi_metadata
+from mscope.analysis.scbi import SCBI_VERSION, compute_scbi, compute_scbi_v02, scbi_compact, scbi_metadata
 from mscope.capture.ring_buffer import RingBuffer
 from mscope.models.config import AnalysisConfig
 from mscope.reports.live_log import LiveLog
@@ -155,71 +155,76 @@ def test_audio_fixtures_separate_centered_bass_from_the_other_cases():
     left, right = _program()
     centered = _mono(left)
     historical = compute_scbi(centered["bands"]["items"], fullband_silent=False)
+    preserved = _v02(centered)
     legacy = centered["scbi_legacy"]
     assert historical["version"] == "0.1.0"
     assert historical["score"] > 70.0
     assert historical["bands"]["20-80"]["presence"] > 0.5
-    assert legacy["version"] == "0.2.0"
+    assert preserved["version"] == "0.2.0"
+    assert preserved["bass_character"] > 0.4
+    assert legacy["version"] == "0.3.0"
     assert legacy["role"] == "legacy"
-    assert legacy["bass_character"] > 0.4
-    assert centered["scbi"]["version"] == "0.3.0"
+    assert legacy["score"] is None
+    assert centered["scbi"]["version"] == "0.3.1"
     assert centered["scbi"]["score"] is None
     assert centered["scbi"]["warming"] is True
 
     quieter = _mono(left * 10 ** (-20.0 / 20.0))
-    assert quieter["scbi_legacy"]["score"] == pytest.approx(legacy["score"], abs=0.05)
+    assert _v02(quieter)["score"] == pytest.approx(preserved["score"], abs=0.05)
     assert quieter["analysis"]["stereo_rms_dbfs"] == pytest.approx(centered["analysis"]["stereo_rms_dbfs"] - 20.0, abs=0.2)
 
     speech = _mono(sine(1000.0, 2.0, 0.3))
     assert speech["analysis"]["mid_percent"] == pytest.approx(100.0, abs=0.5)
     assert speech["analysis"]["correlation"] == pytest.approx(1.0, abs=1e-6)
-    assert speech["scbi_legacy"]["score"] < 5.0
+    assert _v02(speech)["score"] < 5.0
 
     hard_l, hard_r = _program(hard_left=True)
     panned = _report(hard_l, hard_r)
     historical_pan = compute_scbi(panned["bands"]["items"], fullband_silent=False)
     assert historical_pan["bands"]["20-80"]["mid_fraction"] == pytest.approx(0.5, abs=0.08)
     assert historical_pan["score"] < historical["score"] - 30.0
-    assert panned["scbi_legacy"]["score"] < legacy["score"] - 15.0
+    assert _v02(panned)["score"] < preserved["score"] - 15.0
 
     anti_l, anti_r = _program(antiphase=True)
     anti = _report(anti_l, anti_r)
     historical_anti = compute_scbi(anti["bands"]["items"], fullband_silent=False)
     assert historical_anti["bands"]["20-80"]["phase"] < 0.1
     assert historical_anti["score"] < 5.0
-    assert anti["scbi_legacy"]["score"] < 5.0
+    assert _v02(anti)["score"] < 5.0
 
     wide_l, wide_r = _program(wide=True)
     wide = _report(wide_l, wide_r)
     assert compute_scbi(wide["bands"]["items"], fullband_silent=False)["score"] > 70.0
-    assert wide["scbi_legacy"]["score"] == pytest.approx(legacy["score"], abs=8.0)
+    assert _v02(wide)["score"] == pytest.approx(preserved["score"], abs=8.0)
 
     silence = _mono(np.zeros(48000))
     assert silence["scbi"]["score"] is None
-    assert silence["scbi_legacy"] is None
+    assert silence["scbi_legacy"]["score"] is None
     encoded = json.dumps(silence)
     assert "NaN" not in encoded and "Infinity" not in encoded
 
     leaked = _mono(sine(1000.0, 2.0, 0.5))
-    assert leaked["scbi_legacy"]["score"] < 1.0
+    assert _v02(leaked)["score"] < 1.0
 
 
 def test_uniform_gain_of_minus_six_db_keeps_the_score():
     left, _right = _program()
     full = _mono(left)
     down = _mono(left * 0.5)
-    assert down["scbi_legacy"]["score"] == pytest.approx(full["scbi_legacy"]["score"], abs=0.05)
+    assert _v02(down)["score"] == pytest.approx(_v02(full)["score"], abs=0.05)
     assert down["analysis"]["stereo_rms_dbfs"] == pytest.approx(full["analysis"]["stereo_rms_dbfs"] - 6.0, abs=0.15)
 
 
 def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
-    left, right = _program(seconds=4.0)
+    left, right = _program(seconds=8.0)
     report = _report(left, right, include_timeline=True, timeline_seconds=0.5)
-    assert report["scbi"]["version"] == "0.3.0"
+    assert report["scbi"]["version"] == "0.3.1"
     assert report["scbi"]["score"] is not None
     assert report["scbi"]["warming"] is True
-    assert report["scbi_legacy"]["version"] == "0.2.0"
+    assert report["scbi_legacy"]["version"] == "0.3.0"
     assert report["scbi_legacy"]["role"] == "legacy"
+    assert report["scbi_programme"]["qualifying_bass_fraction"] is not None
+    assert report["scbi_now"]["spectral_character"] is not None
     assert "20-40" in report["low_frequency"]["bands"]
     assert report["low_frequency"]["deepest_sub_share"] is not None
     assert report["scbi_temporal"]["bass_occupancy"] is not None
@@ -260,15 +265,19 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     _offer_interval(log, records[0], fed, ring)
     log.close("complete", audio_overruns=0)
     session = json.loads((log.directory / "session.json").read_text(encoding="utf-8"))
-    assert session["scbi"]["version"] == "0.3.0"
+    assert session["scbi"]["version"] == "0.3.1"
     assert session["scbi"]["spectral_weights"]["deepest_sub_presence"] == 0.20
-    assert session["scbi"]["integration_seconds"] == 15.0
+    assert session["scbi"]["programme_seconds"] == 90.0
+    assert session["scbi"]["phrase_seconds"] == 15.0
     line = json.loads((log.metrics_path).read_text(encoding="utf-8").splitlines()[0])
-    assert line["scbi"]["version"] == "0.3.0"
+    assert line["scbi"]["version"] == "0.3.1"
     assert "calibration" not in line["scbi"]
     assert "spectral_weights" not in line["scbi"]
     assert "bands" not in line["low_frequency"]
     assert "bass_occupancy" in line["scbi_temporal"]
+    assert "envelope_median" in line["scbi_temporal"]
+    assert line["scbi_now"]["spectral_character"] is not None
+    assert "phrase_factor" in line["scbi"]
     assert math.isfinite(line["scbi"]["score"])
 
     panel = render_text(
@@ -326,17 +335,25 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     legacy_row = {"scbi": {"version": "0.1.0", "score": 98.2}}
     assert old["scbi"] is None
     middle = {"scbi": {"version": "0.2.0", "score": 42.0}}
-    assert fresh["scbi_version"] == "0.3.0"
-    summary = scbi_summary([fresh, old, legacy_row, middle, {"scbi": 0.0}])
+    previous = {"scbi": {"version": "0.3.0", "score": 18.9}}
+    assert fresh["scbi_version"] == "0.3.1"
+    summary = scbi_summary([fresh, old, legacy_row, middle, previous, {"scbi": 0.0}])
     assert summary["reports_without_scbi"] == 1
     assert summary["reports_unversioned"] == 1
-    assert set(summary["versions"]) == {"0.1.0", "0.2.0", "0.3.0"}
+    assert set(summary["versions"]) == {"0.1.0", "0.2.0", "0.3.0", "0.3.1"}
     assert summary["versions"]["0.1.0"]["mean"] == pytest.approx(98.2)
     assert summary["versions"]["0.2.0"]["mean"] == pytest.approx(42.0)
-    assert summary["versions"]["0.3.0"]["mean"] == pytest.approx(fresh["scbi"])
+    assert summary["versions"]["0.3.0"]["mean"] == pytest.approx(18.9)
+    assert summary["versions"]["0.3.1"]["mean"] == pytest.approx(fresh["scbi"])
     batch = build_summary(
         {
-            "results": [{**fresh, "ok": True}, {**old, "ok": True}, {**legacy_row, "ok": True}, {**middle, "ok": True}],
+            "results": [
+                {**fresh, "ok": True},
+                {**old, "ok": True},
+                {**legacy_row, "ok": True},
+                {**middle, "ok": True},
+                {**previous, "ok": True},
+            ],
             "root": str(tmp_path),
             "report_dir": str(tmp_path),
             "status_path": None,
@@ -344,7 +361,7 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
         _config(),
     )
     assert batch["scbi_summary"]["reports_without_scbi"] == 1
-    assert set(batch["scbi_summary"]["versions"]) == {"0.1.0", "0.2.0", "0.3.0"}
+    assert set(batch["scbi_summary"]["versions"]) == {"0.1.0", "0.2.0", "0.3.0", "0.3.1"}
     assert "mean" not in batch["scbi_summary"]
     decision = _report_is_current(report, report["configuration_hash"])
     stripped = dict(report)
@@ -355,3 +372,11 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     meta = scbi_metadata()
     assert meta["version"] == "0.1.0"
     assert meta["experimental"] is True
+
+
+def _v02(report: dict) -> dict:
+    return compute_scbi_v02(
+        report["bands"]["items"],
+        report.get("low_frequency"),
+        fullband_silent=bool(report["analysis"].get("silent")),
+    )

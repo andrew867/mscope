@@ -13,7 +13,7 @@ import numpy as np
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
 from mscope.buildinfo import build_info
 from mscope.analysis.flags import evaluate_flags
-from mscope.analysis.scbi import HOP_SECONDS, scbi_legacy
+from mscope.analysis.scbi import HOP_SECONDS, INCLUDE_SCBI_LEGACY
 from mscope.analysis.temporal import BassTemporal
 from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
@@ -78,6 +78,11 @@ class StreamingAnalyzer:
         self.loudness = LoudnessMeter(self.sample_rate) if config.lufs else None
         self.true_peak = TruePeakTracker(config.true_peak_oversample) if config.true_peak else None
         self._closed = False
+
+    def reset_scbi_history(self) -> None:
+        """Clear the programme memory. File boundaries do this by using a new analyzer."""
+        if self.temporal is not None:
+            self.temporal.reset()
 
     def process(self, left: np.ndarray, right: np.ndarray) -> None:
         if self._closed:
@@ -246,9 +251,11 @@ class StreamingAnalyzer:
             "low_frequency": low_frequency,
             "scbi": None if self.temporal is None else self.temporal.file_score(),
             "scbi_legacy": None
-            if self.levels is None
-            else scbi_legacy(detail, low_frequency, fullband_silent=bool(metrics["silent"])),
+            if self.temporal is None or not INCLUDE_SCBI_LEGACY
+            else self.temporal.legacy_score(),
             "scbi_temporal": None if self.temporal is None else self.temporal.file_temporal(),
+            "scbi_programme": None if self.temporal is None else self.temporal.file_programme(),
+            "scbi_now": None if self.temporal is None else self.temporal.instant(),
             "timeline": timeline,
             "flags": flags,
             "warnings": [flag for flag in flags if flag["severity"] == "warning"],

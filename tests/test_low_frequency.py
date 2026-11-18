@@ -11,7 +11,14 @@ import numpy as np
 import pytest
 
 from mscope.analysis.engine import StreamingAnalyzer
-from mscope.analysis.scbi import CHARACTER_WEIGHTS, SCBI_V02_VERSION, SCBI_V03_VERSION, compute_scbi, compute_scbi_v02
+from mscope.analysis.scbi import (
+    CHARACTER_WEIGHTS,
+    SCBI_V02_VERSION,
+    SCBI_V03_VERSION,
+    SCBI_V031_VERSION,
+    compute_scbi,
+    compute_scbi_v02,
+)
 from mscope.dsp.low_frequency import DENSITY_NOTE, LF_DIAGNOSTIC_BANDS, low_frequency_report
 from mscope.dsp.numbers import ratio_db
 from mscope.models.config import AnalysisConfig
@@ -96,8 +103,8 @@ def test_synthetic_bass_character_separates_deep_sub_from_ordinary_bass():
     punch = _analyze(*_mono(_mix((70, 0.45), (1000, 0.08))))
     body = _analyze(*_mono(_mix((100, 0.45), (1000, 0.08))))
     broad = _analyze(*_mono(_mix((25, 0.12), (40, 0.12), (55, 0.12), (75, 0.12), (100, 0.12), (1000, 0.05))))
-    assert deep["scbi"]["version"] == SCBI_V03_VERSION
-    assert deep["scbi_legacy"]["version"] == SCBI_V02_VERSION
+    assert deep["scbi"]["version"] == SCBI_V031_VERSION
+    assert deep["scbi_legacy"]["version"] == SCBI_V03_VERSION
     assert deep["scbi"]["score"] > 55.0
     assert punch["scbi"]["score"] < deep["scbi"]["score"] - 15.0
     assert body["scbi"]["score"] < deep["scbi"]["score"] - 15.0
@@ -108,8 +115,11 @@ def test_synthetic_bass_character_separates_deep_sub_from_ordinary_bass():
     assert rolloff["scbi"]["score"] > 55.0
     assert broad["scbi"]["score"] > punch["scbi"]["score"]
     historical = compute_scbi(punch["bands"]["items"], fullband_silent=False)
+    preserved = compute_scbi_v02(punch["bands"]["items"], punch["low_frequency"], fullband_silent=False)
     assert historical["version"] == "0.1.0"
     assert historical["score"] > 70.0
+    assert preserved["version"] == SCBI_V02_VERSION
+    assert preserved["score"] < historical["score"] - 20.0
     assert punch["scbi_legacy"]["score"] < historical["score"] - 20.0
 
     wide_l, wide_r = _wide_highs(_mix((30, 0.35), (45, 0.35), (1000, 0.08)))
@@ -119,7 +129,7 @@ def test_synthetic_bass_character_separates_deep_sub_from_ordinary_bass():
 
     left = _mix((40, 0.5))
     panned = _analyze(left, np.zeros_like(left))
-    assert panned["scbi_legacy"]["bass_character"] > 0.35
+    assert compute_scbi_v02(panned["bands"]["items"], panned["low_frequency"], fullband_silent=False)["bass_character"] > 0.35
     assert panned["scbi"]["spatial_stability"] < 0.5
     assert panned["scbi"]["score"] < deep["scbi"]["score"] - 20.0
 
@@ -228,7 +238,7 @@ def test_calibration_tool_uses_local_audio_and_refuses_a_missing_file(tmp_path):
     assert "not a ranking" in payload["note"].lower() or "Not a ranking" in payload["note"]
 
 
-def _mix(*parts: tuple[float, float], seconds: float = 4.0) -> np.ndarray:
+def _mix(*parts: tuple[float, float], seconds: float = 8.0) -> np.ndarray:
     total = np.zeros(int(48000 * seconds))
     for frequency, amplitude in parts:
         total += sine(frequency, seconds, amplitude)

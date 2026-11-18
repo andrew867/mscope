@@ -39,7 +39,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from mscope.analysis.file import analyze_with_temporal  # noqa: E402
-from mscope.analysis.scbi import CALIBRATION_WINDOWS_SECONDS, compute_scbi  # noqa: E402
+from mscope.analysis.scbi import (  # noqa: E402
+    CALIBRATION_WINDOWS_SECONDS,
+    PROGRAMME_WINDOWS_SECONDS,
+    compute_scbi,
+    compute_scbi_v02,
+)
 from mscope.models.config import AnalysisConfig  # noqa: E402
 
 SLICES = ("20-40", "40-60", "60-80", "80-120", "120-250")
@@ -70,10 +75,12 @@ def main(argv: list[str] | None = None) -> int:
     rows = [_measure(item, config) for item in tracks]
     payload = {
         "note": "Calibration diagnostic. Not a ranking and not a judgement of mix quality.",
-        "scbi_current": "0.3.0",
-        "scbi_legacy": "0.2.0",
-        "scbi_historical": "0.1.0",
-        "windows_seconds": list(WINDOWS),
+        "scbi_current": "0.3.1",
+        "scbi_legacy": "0.3.0",
+        "scbi_historical": ["0.1.0", "0.2.0"],
+        "phrase_windows_seconds": list(WINDOWS),
+        "programme_windows_seconds": list(PROGRAMME_WINDOWS_SECONDS),
+        "separation": _separation(rows),
         "tracks": rows,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -142,10 +149,21 @@ def _fields(report: dict, temporal) -> dict:
     fields["lf_correlation"] = low.get("correlation")
     fields["lf_balance"] = low.get("balance")
     detail = (report.get("bands") or {}).get("items") or []
-    legacy = compute_scbi(detail, fullband_silent=bool((report.get("analysis") or {}).get("silent")))
-    fields["scbi_0_1"] = _score(legacy)
-    fields["scbi_0_2"] = _score(report.get("scbi_legacy"))
-    fields["scbi_0_3"] = _score(report.get("scbi"))
+    silent = bool((report.get("analysis") or {}).get("silent"))
+    fields["scbi_0_1"] = _score(compute_scbi(detail, fullband_silent=silent))
+    fields["scbi_0_2"] = _score(compute_scbi_v02(detail, low, fullband_silent=silent))
+    fields["scbi_0_3"] = _score(report.get("scbi_legacy"))
+    fields["scbi_0_3_1"] = _score(report.get("scbi"))
+    slow = report.get("scbi_programme") or {}
+    for key in (
+        "qualifying_bass_fraction",
+        "strong_bass_fraction",
+        "spectral_median",
+        "spectral_p90",
+        "envelope_median",
+        "medium_persistence_median",
+    ):
+        fields[key] = slow.get(key)
     programme = report.get("scbi_temporal") or {}
     for key in (
         "frame_character_mean",
@@ -185,8 +203,62 @@ def _fields(report: dict, temporal) -> dict:
             fields[f"{prefix}_p90"] = rolling.get("p90")
             fields[f"{prefix}_max"] = rolling.get("max")
             fields[f"{prefix}_above_80"] = rolling.get("percent_above_80")
+        for seconds in PROGRAMME_WINDOWS_SECONDS:
+            scored = temporal.programme_window(seconds)
+            fields[f"s{int(seconds)}"] = scored.get("score")
+        fields["grid"] = temporal.grid()
     fields["windows"] = windows
     return fields
+
+
+def _separation(rows: list[dict]) -> list[dict]:
+    """How each release/floor/window orders the labeled classes. Not a mix ranking."""
+    buckets: dict[str, list[dict]] = {}
+    for row in rows:
+        if row.get("error") or not row.get("grid"):
+            continue
+        bucket = _bucket(row.get("class"))
+        if bucket is not None:
+            buckets.setdefault(bucket, []).append(row)
+    if "positive" not in buckets or "ordinary" not in buckets:
+        return []
+    combos: dict[tuple, dict[str, list]] = {}
+    for bucket, members in buckets.items():
+        for member in members:
+            for item in member["grid"]:
+                key = (item["release"], item["floor"], item["window"])
+                combos.setdefault(key, {}).setdefault(bucket, []).append(item.get("score"))
+    ranked = []
+    for key, groups in combos.items():
+        positive = [score for score in groups.get("positive", []) if score is not None]
+        ordinary = [score for score in groups.get("ordinary", []) if score is not None]
+        if not positive or not ordinary:
+            continue
+        ranked.append(
+            {
+                "release": key[0],
+                "floor": key[1],
+                "window": key[2],
+                "positive_mean": sum(positive) / len(positive),
+                "ordinary_mean": sum(ordinary) / len(ordinary),
+                "gap": sum(positive) / len(positive) - sum(ordinary) / len(ordinary),
+                "positive_min": min(positive),
+                "ordinary_max": max(ordinary),
+            }
+        )
+    ranked.sort(key=lambda item: item["gap"], reverse=True)
+    return ranked[:12]
+
+
+def _bucket(label) -> str | None:
+    text = str(label or "").lower()
+    if "border" in text or "pulse" in text or "diagnostic" in text:
+        return "borderline"
+    if "ordinary" in text or "negative" in text:
+        return "ordinary"
+    if text == "positive" or text.startswith("positive"):
+        return "positive"
+    return None
 
 
 def _score(value) -> float | None:
@@ -235,6 +307,13 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
         "scbi_0_1",
         "scbi_0_2",
         "scbi_0_3",
+        "scbi_0_3_1",
+        "qualifying_bass_fraction",
+        "strong_bass_fraction",
+        "envelope_median",
+        "bass_event_rate_hz",
+        "median_bass_gap_seconds",
+        *(f"s{int(seconds)}" for seconds in PROGRAMME_WINDOWS_SECONDS),
         *(
             item
             for seconds in WINDOWS

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import time
 
 from rich.cells import cell_len
 from rich.console import Console, Group, RenderableType
@@ -49,6 +50,10 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
         "scbi": _scbi_score(report.get("scbi")),
         "scbi_warming": bool((report.get("scbi") or {}).get("warming")) if isinstance(report.get("scbi"), dict) else False,
         "scbi_temporal": report.get("scbi_temporal"),
+        "scbi_now": (report.get("scbi_now") or {}).get("spectral_character")
+        if isinstance(report.get("scbi_now"), dict)
+        else None,
+        "scbi_reset_until": None,
         "low_frequency": low_frequency_display(report.get("low_frequency")),
         "overruns": source.get("overruns") or 0,
     }
@@ -184,6 +189,10 @@ class _LowFrequencyLine:
         occupancy_text = "—" if occupancy is None else f"{100.0 * float(occupancy):.0f}%"
         pulse = temporal.get("lf_pulse_contrast_db")
         pulse_text = "—" if pulse is None else f"{float(pulse):.1f}dB"
+        now = self.state.get("scbi_now")
+        now_text = "—" if now is None else f"{100.0 * float(now):.0f}"
+        gap = temporal.get("median_bass_gap_seconds")
+        gap_text = "—" if gap is None else f"{float(gap):.2f}s"
         text = "  ".join(
             (
                 f"SUB 20-40 {_db(bands.get('20-40'))}",
@@ -192,6 +201,8 @@ class _LowFrequencyLine:
                 f"SHARE {share_text}",
                 f"OCC {occupancy_text}",
                 f"PULSE {pulse_text}",
+                f"NOW {now_text}",
+                f"GAP {gap_text}",
             )
         )
         yield Text(text, no_wrap=True, overflow="ellipsis")
@@ -246,6 +257,9 @@ def _counters(state: dict) -> Text:
     if state.get("logging"):
         parts.append(f"dropped {int(state.get('telemetry_dropped') or 0)}")
         parts.append(f"errors {int(state.get('telemetry_errors') or 0)}")
+    notice = state.get("scbi_reset_until")
+    if isinstance(notice, (int, float)) and time.monotonic() < float(notice):
+        parts.append("SCBI history reset")
     return Text("   ".join(parts), no_wrap=True, overflow="ellipsis")
 
 

@@ -1,6 +1,8 @@
-"""SCBI 0.3 persistence: sustained bass, pulses, speech, and pause."""
+"""SCBI 0.3.1 keeps rhythmic bass, and SCBI 0.3.0 stays reproducible."""
 
 from __future__ import annotations
+
+import time
 
 import numpy as np
 import pytest
@@ -8,53 +10,96 @@ import pytest
 from mscope.analysis.engine import StreamingAnalyzer
 from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS
 from mscope.models.config import AnalysisConfig
+from mscope.ui.live import render_text
 from tests.signals import sine
 
 
-def test_sustained_bass_scores_above_an_equal_energy_pulse():
-    sustained = _tone(continuous=True)
-    pulsed = _tone(continuous=False)
-    assert _energy(sustained, 20, 60) == pytest.approx(_energy(pulsed, 20, 60), rel=0.2)
-    gap_old = sustained["scbi_legacy"]["score"] - pulsed["scbi_legacy"]["score"]
-    gap_new = sustained["scbi"]["score"] - pulsed["scbi"]["score"]
-    assert gap_new > gap_old + 20.0
-    assert sustained["scbi"]["score"] > pulsed["scbi"]["score"] + 20.0
-    assert pulsed["scbi"]["score"] > 0.0
+def test_rhythmic_patterns_stay_high_and_sparse_patterns_fall():
+    continuous = _analyze(_broad(30.0))
+    dense = _analyze(_bursts(30.0, 0.10, 0.15))
+    quarter = _analyze(_bursts(30.0, 0.10, 0.40))
+    sparse = _analyze(_bursts(30.0, 0.10, 0.90))
+    isolated = _analyze(_bursts(30.0, 0.10, 1.90))
+    clusters = _analyze(_clusters(30.0))
+    assert continuous["scbi"]["score"] > 80.0
+    assert dense["scbi"]["score"] > 80.0
+    assert quarter["scbi"]["score"] > 70.0
+    assert quarter["scbi"]["score"] > quarter["scbi_legacy"]["score"] + 40.0
+    assert quarter["scbi_legacy"]["version"] == "0.3.0"
+    assert quarter["scbi_legacy"]["score"] < 30.0
+    assert sparse["scbi"]["score"] < quarter["scbi"]["score"] - 20.0
+    assert isolated["scbi"]["score"] < sparse["scbi"]["score"] - 15.0
+    assert clusters["scbi"]["score"] < quarter["scbi"]["score"] - 30.0
+    assert clusters["scbi"]["score"] > isolated["scbi"]["score"]
+
+
+def test_equal_energy_quarter_notes_do_not_collapse():
+    sustained = _analyze(_tone(16.0, 50.0, 0.22))
+    pulsed = _analyze(_bursts(16.0, 0.10, 0.40, amplitude=0.22 * np.sqrt(5.0)))
+    assert sustained["scbi_legacy"]["score"] > 45.0
+    assert pulsed["scbi_legacy"]["score"] < sustained["scbi_legacy"]["score"] - 20.0
+    assert pulsed["scbi"]["score"] > 70.0
     assert pulsed["scbi_temporal"]["lf_pulse_contrast_db"] > sustained["scbi_temporal"]["lf_pulse_contrast_db"] + 3.0
-    assert pulsed["scbi_temporal"]["bass_occupancy"] < sustained["scbi_temporal"]["bass_occupancy"] - 0.25
+    assert pulsed["scbi_temporal"]["bass_event_rate_hz"] > 1.0
 
 
-def test_a_bass_bed_outruns_kick_bursts_with_the_same_bed():
-    bed = _bed(8.0)
-    kick = _decaying_bursts(bed)
-    sustain = bed + _sustained_match(kick, bed)
-    kicked = _analyze(kick)
-    held = _analyze(sustain)
-    assert held["scbi"]["score"] > kicked["scbi"]["score"] + 15.0
-    assert kicked["scbi_temporal"]["lf_pulse_contrast_db"] > held["scbi_temporal"]["lf_pulse_contrast_db"]
-    assert kicked["scbi"]["score"] > 0.0
+def test_a_short_breakdown_does_not_clear_the_programme():
+    analyzer = _analyzer()
+    _feed(analyzer, _bursts(30.0, 0.10, 0.40))
+    established = analyzer.temporal.current()["score"]
+    _feed(analyzer, _speech(5.0))
+    during = analyzer.temporal.current()["score"]
+    _feed(analyzer, _bursts(30.0, 0.10, 0.40))
+    recovered = analyzer.temporal.current()["score"]
+    assert established > 70.0
+    assert during > established - 12.0
+    assert recovered > 70.0
+    assert min(established, during, recovered) > 60.0
 
 
-def test_speech_lowers_the_score_gradually_and_pause_does_not():
-    bass = _analyze(_programme(10.0))
-    before = bass["scbi"]["score"]
-    assert before > 40.0
-    speech = _analyze(np.concatenate([_programme(10.0), _speech(5.0), _programme(10.0)]))
-    paused = _analyze(np.concatenate([_programme(10.0), np.zeros(5 * 48000), _programme(2.0)]))
-    assert speech["scbi"]["score"] < before - 5.0
-    assert speech["scbi"]["score"] > 15.0
-    assert paused["scbi"]["score"] == pytest.approx(before, abs=5.0)
-    live = _live_scores(_programme(10.0), _speech(5.0))
-    assert live[0] > 50.0
-    assert live[-1] < live[0] - 8.0
-    assert live[-1] > 15.0
-    assert live[1] > live[0] - 20.0
-    drops = [right - left for left, right in zip(live, live[1:])]
-    assert min(drops) > -40.0
+def test_a_long_ordinary_section_migrates_the_programme_down():
+    analyzer = _analyzer()
+    _feed(analyzer, _bursts(20.0, 0.10, 0.40))
+    high = analyzer.temporal.current()["score"]
+    _feed(analyzer, _ordinary(30.0))
+    middle = analyzer.temporal.current()["score"]
+    _feed(analyzer, _ordinary(60.0))
+    low = analyzer.temporal.current()["score"]
+    assert high > 70.0
+    assert middle < high - 15.0
+    assert low < middle
+    assert low < 20.0
+
+
+def test_reset_drops_the_previous_programme():
+    ordinary = _ordinary(12.0)
+    fresh = _analyze(ordinary)["scbi"]["score"]
+    held = _analyzer()
+    _feed(held, _bursts(12.0, 0.10, 0.40))
+    _feed(held, ordinary)
+    contaminated = held.temporal.current()["score"]
+    held.reset_scbi_history()
+    assert held.temporal.current()["score"] is None
+    _feed(held, ordinary)
+    assert held.temporal.current()["score"] == pytest.approx(fresh, abs=1.0)
+    assert contaminated > held.temporal.current()["score"] + 20.0
+
+
+def test_pause_freezes_and_speech_is_active_but_slow():
+    bass = _bursts(10.0, 0.10, 0.40)
+    analyzer = _analyzer()
+    _feed(analyzer, bass)
+    before = analyzer.temporal.current()["score"]
+    analyzer.process(np.zeros(5 * 48000), np.zeros(5 * 48000))
+    assert analyzer.temporal.current()["score"] == pytest.approx(before, abs=0.5)
+    _feed(analyzer, _speech(4.0))
+    after_speech = analyzer.temporal.current()["score"]
+    assert after_speech > before - 12.0
+    assert after_speech > 60.0
 
 
 def test_gain_spatial_and_leakage_still_hold():
-    tone = _programme(4.0)
+    tone = _tone(8.0, 48.0, 0.28) + _tone(8.0, 1000.0, 0.08)
     full = _analyze(tone)
     quiet = _analyze(tone * 10 ** (-6.0 / 20.0))
     quieter = _analyze(tone * 10 ** (-20.0 / 20.0))
@@ -65,9 +110,9 @@ def test_gain_spatial_and_leakage_still_hold():
     anti = _analyze(tone, -tone)
     assert panned["scbi"]["score"] < full["scbi"]["score"] - 15.0
     assert anti["scbi"]["score"] < 5.0
-    wide = _analyze(tone + _high(4.0), tone - _high(4.0))
+    wide = _analyze(tone + _tone(8.0, 8000.0, 0.12), tone - _tone(8.0, 8000.0, 0.12))
     assert wide["scbi"]["score"] == pytest.approx(full["scbi"]["score"], abs=8.0)
-    leaked = _analyze(sine(1000.0, 4.0, 0.4))
+    leaked = _analyze(sine(1000.0, 8.0, 0.4))
     assert leaked["scbi"]["score"] < 5.0
 
 
@@ -88,19 +133,36 @@ def test_hop_slices_do_not_add_a_filter_pass():
         analyzer.process(tone, tone.copy())
     finally:
         levels.sosfilt = real
-    edges = set(analyzer.levels._groups)
-    assert calls["n"] == 2 * len(edges)
+    assert calls["n"] == 2 * len(analyzer.levels._groups)
     assert len(LF_DIAGNOSTIC_BANDS) == 5
     assert analyzer.temporal.active_seconds == pytest.approx(1.0, abs=0.02)
-    long = _analyzer()
-    programme = _programme(20.0)
-    long.process(programme, programme.copy())
-    compact = long.temporal.compact()
-    assert compact["active_history_seconds"] == pytest.approx(15.0, abs=0.05)
-    assert compact["history_fill_fraction"] == pytest.approx(1.0)
-    assert compact["warming"] is False
-    assert long.temporal.file_temporal()["active_history_seconds"] == pytest.approx(20.0, abs=0.05)
-    assert long.temporal.current()["warming"] is False
+
+
+def test_reset_notice_stays_on_the_existing_line():
+    base = {
+        "header": "fixture",
+        "elapsed": 1.0,
+        "status": "LIVE",
+        "mid_percent": 90.0,
+        "side_percent": 10.0,
+        "side_mid_db": -9.0,
+        "correlation_instant": 0.8,
+        "correlation_rolling": 0.8,
+        "bands": [],
+        "experimental": {"value": 80.0},
+        "scbi": 91.7,
+        "scbi_warming": False,
+        "flags": [],
+        "overruns": 0,
+        "logging": False,
+    }
+    quiet = render_text(base, width=120)
+    noticed = render_text({**base, "scbi_reset_until": time.monotonic() + 5.0}, width=120)
+    assert len(quiet.splitlines()) == len(noticed.splitlines())
+    assert "SCBI history reset" in noticed
+    assert "SCBI 91.7 EXP" in noticed
+    assert "NOW" in noticed
+    assert "GAP" in noticed
 
 
 def _analyzer() -> StreamingAnalyzer:
@@ -108,95 +170,57 @@ def _analyzer() -> StreamingAnalyzer:
 
 
 def _analyze(left: np.ndarray, right: np.ndarray | None = None) -> dict:
-    if right is None:
-        right = left.copy()
     analyzer = _analyzer()
-    analyzer.process(left, right)
+    _feed(analyzer, left, right)
     return analyzer.build_report({"kind": "synthetic", "decoder": "buffer", "path": None, "sha256": None})
 
 
-def _energy(report: dict, low: float, high: float) -> float:
-    total = 0.0
-    for band in report["low_frequency"]["bands"].values():
-        if band["low_hz"] >= low - 1e-6 and band["high_hz"] <= high + 1e-6:
-            total += band["stereo_energy"]
-    return total
+def _feed(analyzer: StreamingAnalyzer, left: np.ndarray, right: np.ndarray | None = None) -> None:
+    if right is None:
+        right = np.array(left, copy=True)
+    analyzer.process(left, right)
 
 
-def _programme(seconds: float) -> np.ndarray:
-    count = int(48000 * seconds)
-    time = np.arange(count) / 48000.0
-    return 0.28 * np.sin(2.0 * np.pi * 48.0 * time) + 0.08 * np.sin(2.0 * np.pi * 1000.0 * time)
+def _time(seconds: float) -> np.ndarray:
+    return np.arange(int(round(48000 * seconds))) / 48000.0
 
 
-def _speech(seconds: float) -> np.ndarray:
-    count = int(48000 * seconds)
-    time = np.arange(count) / 48000.0
-    return (
-        0.08 * np.sin(2.0 * np.pi * 180.0 * time)
-        + 0.08 * np.sin(2.0 * np.pi * 700.0 * time)
-        + 0.05 * np.sin(2.0 * np.pi * 1400.0 * time)
-    )
-
-
-def _high(seconds: float) -> np.ndarray:
-    count = int(48000 * seconds)
-    time = np.arange(count) / 48000.0
-    return 0.12 * np.sin(2.0 * np.pi * 8000.0 * time)
+def _tone(seconds: float, frequency: float, amplitude: float) -> np.ndarray:
+    return amplitude * np.sin(2.0 * np.pi * frequency * _time(seconds))
 
 
 def _bed(seconds: float) -> np.ndarray:
-    count = int(48000 * seconds)
-    time = np.arange(count) / 48000.0
-    return 0.08 * np.sin(2.0 * np.pi * 1000.0 * time) + 0.04 * np.sin(2.0 * np.pi * 3000.0 * time)
+    return _tone(seconds, 1000.0, 0.08)
 
 
-def _tone(*, continuous: bool) -> dict:
-    seconds = 8.0
-    count = int(48000 * seconds)
-    time = np.arange(count) / 48000.0
-    bed = 0.08 * np.sin(2.0 * np.pi * 1000.0 * time)
-    if continuous:
-        bass = 0.22 * np.sin(2.0 * np.pi * 50.0 * time)
-    else:
-        # 100 ms on, 400 ms off, with a short fade so the gate itself is not a click.
-        phase = time % 0.5
-        fade = np.clip(phase / 0.01, 0.0, 1.0) * np.clip((0.1 - phase) / 0.01, 0.0, 1.0)
-        fade = np.where(phase < 0.1, fade, 0.0)
-        bass = 0.22 * np.sqrt(5.0) * fade * np.sin(2.0 * np.pi * 50.0 * time)
-    return _analyze(bed + bass)
+def _broad(seconds: float) -> np.ndarray:
+    return _bed(seconds) + _tone(seconds, 35.0, 0.16) + _tone(seconds, 50.0, 0.16) + _tone(seconds, 70.0, 0.12)
 
 
-def _decaying_bursts(bed: np.ndarray) -> np.ndarray:
-    count = bed.shape[0]
-    time = np.arange(count) / 48000.0
-    tone = np.sin(2.0 * np.pi * 50.0 * time)
-    envelope = np.zeros(count)
-    period = 24000
-    for start in range(0, count, period):
-        length = min(4800, count - start)
-        envelope[start : start + length] = np.exp(-np.arange(length) / 1600.0)
-    return bed + 0.55 * envelope * tone
+def _bursts(seconds: float, on: float, off: float, amplitude: float = 0.22) -> np.ndarray:
+    time = _time(seconds)
+    period = on + off
+    phase = np.mod(time, period)
+    fade = np.clip(phase / 0.008, 0.0, 1.0) * np.clip((on - phase) / 0.008, 0.0, 1.0)
+    fade = np.where(phase < on, fade, 0.0)
+    return _bed(seconds) + amplitude * fade * np.sin(2.0 * np.pi * 50.0 * time)
 
 
-def _sustained_match(kick: np.ndarray, bed: np.ndarray) -> np.ndarray:
-    count = bed.shape[0]
-    time = np.arange(count) / 48000.0
-    probe = np.sin(2.0 * np.pi * 50.0 * time)
-    kick_energy = float(np.dot(kick - bed, kick - bed))
-    probe_energy = float(np.dot(probe, probe))
-    scale = np.sqrt(kick_energy / probe_energy)
-    return scale * probe
+def _clusters(seconds: float) -> np.ndarray:
+    time = _time(seconds)
+    local = np.mod(time, 5.5)
+    gate = np.zeros(time.shape[0])
+    for hit in (0.0, 0.5, 1.0, 1.5):
+        phase = local - hit
+        on = (phase >= 0.0) & (phase < 0.1)
+        fade = np.clip(phase / 0.008, 0.0, 1.0) * np.clip((0.1 - phase) / 0.008, 0.0, 1.0)
+        gate = np.where(on, fade, gate)
+    return _bed(seconds) + 0.22 * gate * np.sin(2.0 * np.pi * 50.0 * time)
 
 
-def _live_scores(bass: np.ndarray, speech: np.ndarray) -> list[float]:
-    analyzer = _analyzer()
-    analyzer.process(bass, bass.copy())
-    scores = [analyzer.temporal.current()["score"]]
-    hop = 4800
-    for start in range(0, speech.shape[0], hop):
-        piece = speech[start : start + hop]
-        analyzer.process(piece, piece.copy())
-        if (start // hop + 1) % 10 == 0:
-            scores.append(analyzer.temporal.current()["score"])
-    return scores
+def _speech(seconds: float) -> np.ndarray:
+    return _tone(seconds, 180.0, 0.08) + _tone(seconds, 700.0, 0.08) + _tone(seconds, 1400.0, 0.05)
+
+
+def _ordinary(seconds: float) -> np.ndarray:
+    return _tone(seconds, 180.0, 0.12) + _tone(seconds, 700.0, 0.10) + _tone(seconds, 1000.0, 0.08)

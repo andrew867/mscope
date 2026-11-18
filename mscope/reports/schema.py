@@ -124,15 +124,23 @@ REPORT_SCHEMA = {
         },
         "scbi": {
             "type": ["object", "null"],
-            "description": "Current experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0. New reports use SCBI 0.3.0.",
+            "description": "Current experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0. New reports use SCBI 0.3.1.",
         },
         "scbi_temporal": {
             "type": ["object", "null"],
-            "description": "Active-programme bass persistence. Optional. Not part of the configuration hash.",
+            "description": "Phrase-scale bass diagnostics. Optional. Not part of the configuration hash.",
+        },
+        "scbi_programme": {
+            "type": ["object", "null"],
+            "description": "Slow programme statistics behind the current SCBI. Optional.",
+        },
+        "scbi_now": {
+            "type": ["object", "null"],
+            "description": "Latest hop spectral character. A fast diagnostic, not the SCBI.",
         },
         "scbi_legacy": {
             "type": ["object", "null"],
-            "description": "SCBI 0.2.0 kept beside SCBI 0.3.0 for calibration. Not the current score.",
+            "description": "SCBI 0.3.0 kept beside SCBI 0.3.1 for calibration. Not the current score.",
         },
         "low_frequency": {
             "type": ["object", "null"],

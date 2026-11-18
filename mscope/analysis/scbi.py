@@ -17,6 +17,7 @@ from mscope.dsp.numbers import clamp, finite
 SCBI_VERSION = "0.1.0"
 SCBI_V02_VERSION = "0.2.0"
 SCBI_V03_VERSION = "0.3.0"
+SCBI_V031_VERSION = "0.3.1"
 # Changing a value below changes scores. Bump the SCBI version that uses it.
 BALANCE_MODIFIER = 0.25
 PHASE_MODIFIER = 0.25
@@ -82,6 +83,33 @@ WARMUP_MIN_SECONDS = 3.0
 HOP_SECONDS = 0.1
 CALIBRATION_WINDOWS_SECONDS = (5.0, 10.0, 15.0, 20.0, 30.0)
 
+# SCBI 0.3.1. The block above is the frozen 0.3.0 temporal formula.
+# 0.3.1 reads a slow programme population. Phrase persistence is evidence,
+# with a floor, so a rhythmic gap cannot erase a deep centred programme.
+RELEASE_SECONDS = 0.60
+RELEASE_CANDIDATES = (0.25, 0.40, 0.60, 0.80, 1.00)
+PHRASE_SECONDS = 15.0
+PROGRAMME_SECONDS = 90.0
+PROGRAMME_WINDOWS_SECONDS = (45.0, 60.0, 90.0, 120.0)
+PROGRAMME_WARMUP_SECONDS = 5.0
+ENVELOPE_PRESENT = 0.45
+ENVELOPE_STRONG = 0.65
+EVENT_START = 0.50
+EVENT_HOLD = 0.30
+# Each factor stays at least this high. 0.60 * 0.65 = 0.39, so the pair cannot
+# turn a full spectral reading into a single-digit score.
+PHRASE_FLOOR = 0.60
+PROGRAMME_FLOOR = 0.65
+FLOOR_CANDIDATES = (0.20, 0.25, 0.30, 0.35, 0.40, 0.60, 0.65)
+ENVELOPE_WEIGHTS = {
+    "envelope_median": 0.35,
+    "envelope_p25": 0.20,
+    "occupancy_score": 0.25,
+    "strong_occupancy_score": 0.20,
+}
+ENVELOPE_OCCUPANCY_ANCHORS = (0.25, 0.75)
+QUALIFYING_ANCHORS = (0.20, 0.70)
+
 
 @dataclass(frozen=True)
 class ScbiBand:
@@ -123,6 +151,16 @@ def scbi_compact(result: dict | None) -> dict | None:
     """Live record. Calibration stays in the session file."""
     if not result:
         return None
+    if result.get("version") == SCBI_V031_VERSION:
+        return {
+            "version": result["version"],
+            "score": result.get("score"),
+            "spectral_character": result.get("spectral_character"),
+            "phrase_factor": result.get("phrase_factor"),
+            "programme_factor": result.get("programme_factor"),
+            "temporal_factor": result.get("temporal_factor"),
+            "warming": bool(result.get("warming")),
+        }
     if result.get("version") == SCBI_V03_VERSION:
         return {
             "version": result["version"],
@@ -198,8 +236,44 @@ def scbi_v03_metadata() -> dict:
     }
 
 
+def scbi_v031_metadata() -> dict:
+    """SCBI 0.3.1 calibration stored once per report or live session."""
+    return {
+        "version": SCBI_V031_VERSION,
+        "experimental": True,
+        "provisional": True,
+        "legacy_version": SCBI_V03_VERSION,
+        "spectral_weights": dict(SPECTRAL_WEIGHTS),
+        "spectral_anchors": {name: [anchor[0], anchor[1]] for name, anchor in SPECTRAL_ANCHORS.items()},
+        "release_seconds": RELEASE_SECONDS,
+        "release_candidates": list(RELEASE_CANDIDATES),
+        "phrase_seconds": PHRASE_SECONDS,
+        "programme_seconds": PROGRAMME_SECONDS,
+        "programme_windows_seconds": list(PROGRAMME_WINDOWS_SECONDS),
+        "programme_warmup_seconds": PROGRAMME_WARMUP_SECONDS,
+        "envelope_weights": dict(ENVELOPE_WEIGHTS),
+        "envelope_present": ENVELOPE_PRESENT,
+        "envelope_strong": ENVELOPE_STRONG,
+        "envelope_occupancy_anchors": list(ENVELOPE_OCCUPANCY_ANCHORS),
+        "qualifying_anchors": list(QUALIFYING_ANCHORS),
+        "event_start": EVENT_START,
+        "event_hold": EVENT_HOLD,
+        "phrase_floor": PHRASE_FLOOR,
+        "programme_floor": PROGRAMME_FLOOR,
+        "floor_candidates": list(FLOOR_CANDIDATES),
+        "activity_enter_dbfs": ACTIVITY_ENTER_DBFS,
+        "activity_exit_dbfs": ACTIVITY_EXIT_DBFS,
+        "hop_seconds": HOP_SECONDS,
+        "presence": "smoothstep",
+        "score": "100 * demonstrated_spectral * spatial * phrase_factor * programme_factor",
+        "file_score": "whole-programme statistics, not the mean of earlier scores",
+        "pause": "inactive hops are not stored and do not age or decay the history",
+        "reset": "reset_scbi_history clears the programme memory at a track boundary",
+    }
+
+
 def scbi_legacy(bands: list[dict] | None, low_frequency: dict | None, *, fullband_silent: bool) -> dict | None:
-    """SCBI 0.2 beside the current score. Remove this after calibration."""
+    """SCBI 0.2 for one self-contained interval. A file report's legacy field is SCBI 0.3.0."""
     if not INCLUDE_SCBI_LEGACY:
         return None
     result = compute_scbi_v02(bands, low_frequency, fullband_silent=fullband_silent)

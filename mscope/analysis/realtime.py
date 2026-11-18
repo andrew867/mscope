@@ -79,10 +79,12 @@ def run_realtime(
     refresh = min(10.0, max(4.0, refresh_hz))
     use_rich = pretty or (not plain and sys.stdout.isatty())
     interrupted = False
+    keys = threading.Thread(target=_watch_reset, args=(stop, state, lock), name="mscope-keys", daemon=True)
     try:
         if live_log is not None:
             live_log.open()
         capture.start(ring)
+        keys.start()
         worker.start()
         if use_rich:
             _rich_loop(state, lock, stop, refresh, worker)
@@ -94,6 +96,8 @@ def run_realtime(
     finally:
         stop.set()
         capture.stop()
+        if keys.is_alive():
+            keys.join(timeout=1)
         if worker.is_alive():
             worker.join(timeout=5)
         if jsonl is not None:
@@ -162,6 +166,10 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
                     left = left[:remaining]
                     right = right[:remaining]
             analyzer.channel_mode = mode
+            with lock:
+                if state.pop("reset_scbi", False):
+                    analyzer.reset_scbi_history()
+                    state["scbi_reset_until"] = time.monotonic() + 3.0
             analyzer.process(left, right)
             rolling_levels.add(analyzer.last_level_hop)
             history.append(left, right)
@@ -176,6 +184,7 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
                 rolling_levels,
             )
             with lock:
+                snapshot["scbi_reset_until"] = state.get("scbi_reset_until")
                 state["snapshot"] = snapshot
             if meter is not None and live_log is not None:
                 for interval in meter.push(left, right):
@@ -225,6 +234,8 @@ def _offer_interval(live_log: LiveLog, interval: dict, analyzer: StreamingAnalyz
         "low_frequency": low_frequency_compact(interval.get("low_frequency")),
         "scbi": scbi_compact(_live_scbi(analyzer, interval)),
         "scbi_temporal": None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.compact(),
+        "scbi_programme": None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.programme_view(),
+        "scbi_now": None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.instant(),
     }
     live_log.offer(record)
 
@@ -294,6 +305,9 @@ def _snapshot(
     model["scbi"] = None if current is None else current.get("score")
     model["scbi_warming"] = bool(current.get("warming")) if current is not None else False
     model["scbi_temporal"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.compact()
+    model["scbi_now"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.instant().get("spectral_character")
+    model["scbi_programme"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.programme_view()
+    model["scbi_reset_until"] = None
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)
     model["correlation_rolling"] = report["analysis"].get("correlation")
@@ -336,12 +350,43 @@ def _waiting(capture) -> dict:
         "scbi": None,
         "scbi_warming": False,
         "scbi_temporal": None,
+        "scbi_now": None,
+        "scbi_reset_until": None,
         "low_frequency": None,
         "overruns": 0,
         "logging": False,
         "telemetry_dropped": 0,
         "telemetry_errors": 0,
     }
+
+
+def _watch_reset(stop: threading.Event, state: dict, lock: threading.Lock) -> None:
+    """Queue a programme reset when the operator presses R. DSP stays on its own thread."""
+    if not sys.stdin.isatty():
+        return
+    try:
+        import select
+        import termios
+        import tty
+    except ImportError:
+        return
+    fd = sys.stdin.fileno()
+    try:
+        previous = termios.tcgetattr(fd)
+    except termios.error:
+        return
+    try:
+        tty.setcbreak(fd)
+        while not stop.is_set():
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if not ready:
+                continue
+            key = sys.stdin.read(1)
+            if key in {"r", "R"}:
+                with lock:
+                    state["reset_scbi"] = True
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, previous)
 
 
 def _rich_loop(state, lock, stop, refresh: float, worker: threading.Thread) -> None:
