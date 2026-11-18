@@ -90,12 +90,80 @@ def test_pause_freezes_and_speech_is_active_but_slow():
     analyzer = _analyzer()
     _feed(analyzer, bass)
     before = analyzer.temporal.current()["score"]
-    analyzer.process(np.zeros(5 * 48000), np.zeros(5 * 48000))
-    assert analyzer.temporal.current()["score"] == pytest.approx(before, abs=0.5)
+    analyzer.process(np.zeros(int(1.5 * 48000)), np.zeros(int(1.5 * 48000)))
+    paused = analyzer.temporal.current()
+    assert paused["score"] == pytest.approx(before, abs=0.5)
+    assert paused["track_boundary_armed"] is False
     _feed(analyzer, _speech(4.0))
     after_speech = analyzer.temporal.current()["score"]
     assert after_speech > before - 12.0
     assert after_speech > 60.0
+
+
+def test_strong_evidence_establishes_quickly_from_a_cold_start():
+    early = _analyzer()
+    _feed(early, _bursts(8.0, 0.10, 0.40))
+    later = _analyzer()
+    _feed(later, _bursts(20.0, 0.10, 0.40))
+    established = later.temporal.current()
+    assert early.temporal.current()["score"] > 60.0
+    assert established["score"] > 85.0
+    assert established["score"] > early.temporal.current()["score"]
+    assert established["attack_tau_seconds"] == pytest.approx(4.0)
+    assert established["rise_confidence"] > 0.7
+    assert established["negative_evidence_seconds"] == pytest.approx(0.0)
+
+
+def test_a_short_active_gap_declines_less_than_a_long_ordinary_section():
+    held = _analyzer()
+    _feed(held, _bursts(30.0, 0.10, 0.40))
+    high = held.temporal.current()["score"]
+    _feed(held, _speech(5.0))
+    after_gap = held.temporal.current()
+    assert after_gap["score"] > high - 8.0
+    assert after_gap["negative_evidence_seconds"] < 8.0
+    assert after_gap["release_tau_seconds"] > 100.0
+
+    migrated = _analyzer()
+    _feed(migrated, _bursts(30.0, 0.10, 0.40))
+    _feed(migrated, _ordinary(10.0))
+    at_10 = migrated.temporal.current()["score"]
+    _feed(migrated, _ordinary(10.0))
+    at_20 = migrated.temporal.current()["score"]
+    _feed(migrated, _ordinary(10.0))
+    at_30 = migrated.temporal.current()["score"]
+    _feed(migrated, _ordinary(60.0))
+    at_90 = migrated.temporal.current()["score"]
+    fresh = _analyze(_ordinary(20.0))["scbi"]["score"]
+    assert high > at_10 > at_20 > at_30 > at_90
+    assert at_30 < high - 15.0
+    assert at_30 > fresh + 30.0
+    assert at_90 < 15.0
+
+
+def test_digital_silence_arms_a_boundary_without_decaying_the_score():
+    analyzer = _analyzer()
+    _feed(analyzer, _bursts(12.0, 0.10, 0.40))
+    before = analyzer.temporal.current()["score"]
+    analyzer.process(np.zeros(int(2.5 * 48000)), np.zeros(int(2.5 * 48000)))
+    held = analyzer.temporal.current()
+    assert held["score"] == pytest.approx(before, abs=0.5)
+    assert held["track_boundary_armed"] is True
+    ordinary = _ordinary(12.0)
+    fresh = _analyze(ordinary)["scbi"]["score"]
+    _feed(analyzer, ordinary)
+    assert analyzer.temporal.current()["score"] == pytest.approx(fresh, abs=1.0)
+    assert analyzer.temporal.current()["track_boundary_armed"] is False
+
+    longer = StreamingAnalyzer(
+        AnalysisConfig(fft_size=2048, lufs=False, true_peak=False, include_timeline=False),
+        48000,
+        2,
+        boundary_silence_seconds=4.0,
+    )
+    _feed(longer, _bursts(8.0, 0.10, 0.40))
+    longer.process(np.zeros(int(2.5 * 48000)), np.zeros(int(2.5 * 48000)))
+    assert longer.temporal.current()["track_boundary_armed"] is False
 
 
 def test_gain_spatial_and_leakage_still_hold():

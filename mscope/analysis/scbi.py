@@ -84,8 +84,8 @@ HOP_SECONDS = 0.1
 CALIBRATION_WINDOWS_SECONDS = (5.0, 10.0, 15.0, 20.0, 30.0)
 
 # SCBI 0.3.1. The block above is the frozen 0.3.0 temporal formula.
-# 0.3.1 reads a slow programme population. Phrase persistence is evidence,
-# with a floor, so a rhythmic gap cannot erase a deep centred programme.
+# The phrase envelope is unchanged. The displayed index follows a short-window
+# target with a fast attack and a slow, duration-dependent release.
 RELEASE_SECONDS = 0.60
 RELEASE_CANDIDATES = (0.25, 0.40, 0.60, 0.80, 1.00)
 PHRASE_SECONDS = 15.0
@@ -109,6 +109,42 @@ ENVELOPE_WEIGHTS = {
 }
 ENVELOPE_OCCUPANCY_ANCHORS = (0.25, 0.75)
 QUALIFYING_ANCHORS = (0.20, 0.70)
+# Short window that has to agree before strong evidence can raise the index.
+# One hop is not enough to fill these percentiles.
+EVIDENCE_WINDOW_SECONDS = 4.0
+EVIDENCE_WINDOW_CANDIDATES = (3.0, 4.0, 5.0)
+# Attack time constants. High rise confidence selects the short one.
+ATTACK_TAU_STRONG = 4.0
+ATTACK_TAU_MODERATE = 12.5
+ATTACK_TAU_WEAK = 25.0
+ATTACK_TAU_CANDIDATES = (ATTACK_TAU_STRONG, ATTACK_TAU_MODERATE, ATTACK_TAU_WEAK)
+RISE_MODERATE = 0.40
+RISE_STRONG = 0.72
+# Release depends on how long contrary active programme has lasted.
+RELEASE_HOLD_SECONDS = 8.0
+RELEASE_SLOW_SECONDS = 30.0
+RELEASE_SUSTAINED_SECONDS = 75.0
+RELEASE_TAU_HOLD = 140.0
+RELEASE_TAU_SLOW = 36.0
+RELEASE_TAU_SUSTAINED = 14.0
+# A target this close to the state is agreement, not a new breakdown.
+CONTRARY_MARGIN = 0.06
+# Continuous digital silence arms a boundary. The next active hop resets.
+TRACK_BOUNDARY_SILENCE_SECONDS = 2.0
+# Target mix over the evidence window. Weights sum to 1.
+TARGET_P25_WEIGHT = 0.15
+TARGET_P75_WEIGHT = 0.30
+TARGET_P90_WEIGHT = 0.35
+TARGET_SPECTRAL_P90_WEIGHT = 0.20
+# Rise confidence. NOW is a small term so one loud hop cannot select the fast attack.
+RISE_P90_WEIGHT = 0.45
+RISE_P75_WEIGHT = 0.30
+RISE_P25_WEIGHT = 0.15
+RISE_NOW_WEIGHT = 0.10
+RISE_OCCUPANCY_ANCHORS = (0.40, 0.85)
+RISE_PHRASE_ANCHORS = (0.35, 0.80)
+EVIDENCE_OCCUPANCY_ANCHORS = (0.40, 0.85)
+EVIDENCE_OCCUPANCY_FLOOR = 0.45
 
 
 @dataclass(frozen=True)
@@ -160,6 +196,13 @@ def scbi_compact(result: dict | None) -> dict | None:
             "programme_factor": result.get("programme_factor"),
             "temporal_factor": result.get("temporal_factor"),
             "warming": bool(result.get("warming")),
+            "rise_confidence": result.get("rise_confidence"),
+            "fall_confidence": result.get("fall_confidence"),
+            "positive_evidence_seconds": result.get("positive_evidence_seconds"),
+            "negative_evidence_seconds": result.get("negative_evidence_seconds"),
+            "attack_tau_seconds": result.get("attack_tau_seconds"),
+            "release_tau_seconds": result.get("release_tau_seconds"),
+            "track_boundary_armed": bool(result.get("track_boundary_armed")),
         }
     if result.get("version") == SCBI_V03_VERSION:
         return {
@@ -264,11 +307,38 @@ def scbi_v031_metadata() -> dict:
         "activity_enter_dbfs": ACTIVITY_ENTER_DBFS,
         "activity_exit_dbfs": ACTIVITY_EXIT_DBFS,
         "hop_seconds": HOP_SECONDS,
+        "evidence_window_seconds": EVIDENCE_WINDOW_SECONDS,
+        "evidence_window_candidates": list(EVIDENCE_WINDOW_CANDIDATES),
+        "attack_tau_strong": ATTACK_TAU_STRONG,
+        "attack_tau_moderate": ATTACK_TAU_MODERATE,
+        "attack_tau_weak": ATTACK_TAU_WEAK,
+        "attack_tau_candidates": list(ATTACK_TAU_CANDIDATES),
+        "rise_moderate": RISE_MODERATE,
+        "rise_strong": RISE_STRONG,
+        "release_hold_seconds": RELEASE_HOLD_SECONDS,
+        "release_slow_seconds": RELEASE_SLOW_SECONDS,
+        "release_sustained_seconds": RELEASE_SUSTAINED_SECONDS,
+        "release_tau_hold": RELEASE_TAU_HOLD,
+        "release_tau_slow": RELEASE_TAU_SLOW,
+        "release_tau_sustained": RELEASE_TAU_SUSTAINED,
+        "contrary_margin": CONTRARY_MARGIN,
+        "boundary_silence_seconds": TRACK_BOUNDARY_SILENCE_SECONDS,
+        "target_weights": {
+            "envelope_p25": TARGET_P25_WEIGHT,
+            "envelope_p75": TARGET_P75_WEIGHT,
+            "envelope_p90": TARGET_P90_WEIGHT,
+            "spectral_p90": TARGET_SPECTRAL_P90_WEIGHT,
+        },
+        "evidence_occupancy_floor": EVIDENCE_OCCUPANCY_FLOOR,
+        "evidence_occupancy_anchors": list(EVIDENCE_OCCUPANCY_ANCHORS),
         "presence": "smoothstep",
-        "score": "100 * demonstrated_spectral * spatial * phrase_factor * programme_factor",
-        "file_score": "whole-programme statistics, not the mean of earlier scores",
+        "score": "100 * asymmetric evidence state",
+        "attack": "tau 25 s, 12.5 s, or 4 s from rise confidence",
+        "release": "tau 140 s for 8 s, then 36 s by 30 s, then 14 s by 75 s",
+        "file_score": "evidence state after the whole song, plus the path of that state",
         "pause": "inactive hops are not stored and do not age or decay the history",
         "reset": "reset_scbi_history clears the programme memory at a track boundary",
+        "boundary": "digital silence beyond boundary_silence_seconds arms a reset on the next active hop",
     }
 
 

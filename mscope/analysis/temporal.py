@@ -16,15 +16,23 @@ import numpy as np
 from mscope.analysis.scbi import (
     ACTIVITY_ENTER_DBFS,
     ACTIVITY_EXIT_DBFS,
+    ATTACK_TAU_CANDIDATES,
+    ATTACK_TAU_MODERATE,
+    ATTACK_TAU_STRONG,
+    ATTACK_TAU_WEAK,
     BASS_PRESENT_CHARACTER,
     BASS_STRONG_CHARACTER,
+    CONTRARY_MARGIN,
     ENVELOPE_OCCUPANCY_ANCHORS,
     ENVELOPE_PRESENT,
     ENVELOPE_STRONG,
     ENVELOPE_WEIGHTS,
     EVENT_HOLD,
     EVENT_START,
-    FLOOR_CANDIDATES,
+    EVIDENCE_OCCUPANCY_ANCHORS,
+    EVIDENCE_OCCUPANCY_FLOOR,
+    EVIDENCE_WINDOW_CANDIDATES,
+    EVIDENCE_WINDOW_SECONDS,
     HOP_SECONDS,
     INTEGRATION_SECONDS,
     OCCUPANCY_ANCHORS,
@@ -33,14 +41,32 @@ from mscope.analysis.scbi import (
     PROGRAMME_FLOOR,
     PROGRAMME_SECONDS,
     PROGRAMME_WARMUP_SECONDS,
-    PROGRAMME_WINDOWS_SECONDS,
     QUALIFYING_ANCHORS,
     RELEASE_CANDIDATES,
+    RELEASE_HOLD_SECONDS,
     RELEASE_SECONDS,
+    RELEASE_SLOW_SECONDS,
+    RELEASE_SUSTAINED_SECONDS,
+    RELEASE_TAU_HOLD,
+    RELEASE_TAU_SLOW,
+    RELEASE_TAU_SUSTAINED,
+    RISE_MODERATE,
+    RISE_NOW_WEIGHT,
+    RISE_OCCUPANCY_ANCHORS,
+    RISE_P25_WEIGHT,
+    RISE_P75_WEIGHT,
+    RISE_P90_WEIGHT,
+    RISE_PHRASE_ANCHORS,
+    RISE_STRONG,
     SCBI_V031_VERSION,
     SCBI_V03_VERSION,
     STRONG_OCCUPANCY_ANCHORS,
+    TARGET_P25_WEIGHT,
+    TARGET_P75_WEIGHT,
+    TARGET_P90_WEIGHT,
+    TARGET_SPECTRAL_P90_WEIGHT,
     TEMPORAL_WEIGHTS,
+    TRACK_BOUNDARY_SILENCE_SECONDS,
     WARMUP_MIN_SECONDS,
     frame_bass_character,
     scbi_v031_metadata,
@@ -67,6 +93,7 @@ class _Hop:
     deepest_presence: float
     envelope: float
     phrase: float
+    evidence: float
 
 
 class BassTemporal:
@@ -76,20 +103,43 @@ class BassTemporal:
     programme memory does not age. A bass-free verse does append low values.
     """
 
-    def __init__(self, sample_rate: int, hop_frames: int, silence_amplitude: float, clip_threshold: float) -> None:
+    def __init__(
+        self,
+        sample_rate: int,
+        hop_frames: int,
+        silence_amplitude: float,
+        clip_threshold: float,
+        *,
+        boundary_silence_seconds: float | None = None,
+    ) -> None:
         self.sample_rate = int(sample_rate)
         self.hop_frames = max(1, int(hop_frames))
         self.hop_seconds = self.hop_frames / self.sample_rate
         self.silence_amplitude = float(silence_amplitude)
         self.clip_threshold = float(clip_threshold)
+        self.boundary_silence_seconds = (
+            TRACK_BOUNDARY_SILENCE_SECONDS if boundary_silence_seconds is None else float(boundary_silence_seconds)
+        )
         self._hops: list[_Hop] = []
         self._active = False
         self._segment = 0
+        self._silence_seconds = 0.0
+        self._boundary_armed = False
+        self._clear_evidence()
 
     def observe(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
         full_energy, full_rms = _fullband(raw_left, raw_right)
         if not self._gate(full_rms):
+            self._silence_seconds += self.hop_seconds
+            if self.boundary_silence_seconds > 0.0 and self._silence_seconds + 1e-9 >= self.boundary_silence_seconds:
+                self._boundary_armed = True
             return
+        if self._boundary_armed:
+            self._hops.clear()
+            self._clear_evidence()
+            self._segment += 1
+            self._boundary_armed = False
+        self._silence_seconds = 0.0
         low_frequency = _low_frequency(edges, full_rms, full_energy, self.silence_amplitude, self.clip_threshold)
         frame = frame_bass_character(low_frequency)
         spectral, _components = spectral_character(low_frequency)
@@ -109,31 +159,82 @@ class BassTemporal:
         width = max(1, int(round(PHRASE_SECONDS / self.hop_seconds)))
         recent = [hop.envelope for hop in self._hops[-width + 1 :]]
         recent.append(envelope)
+        stability = None if spatial is None else spatial["spatial_stability"]
+        hop_energy = 0.0 if energy is None else float(energy)
+        measured = _window_evidence(
+            [hop.envelope for hop in self._hops[-_evidence_count(self.hop_seconds) + 1 :]] + [envelope],
+            [hop.spectral for hop in self._hops[-_evidence_count(self.hop_seconds) + 1 :]] + [float(spectral)],
+            [hop.spatial for hop in self._hops[-_evidence_count(self.hop_seconds) + 1 :]] + [stability],
+            [hop.energy for hop in self._hops[-_evidence_count(self.hop_seconds) + 1 :]] + [hop_energy],
+            [hop.envelope for hop in self._hops[-width + 1 :]] + [envelope],
+        )
+        self._apply_measurement(measured)
         self._hops.append(
             _Hop(
                 frame=float(frame),
                 spectral=float(spectral),
-                spatial=None if spatial is None else spatial["spatial_stability"],
-                energy=0.0 if energy is None else float(energy),
+                spatial=stability,
+                energy=hop_energy,
                 segment=self._segment,
                 share=0.0 if share is None else float(share),
                 deep_presence=float(_components.get("deep_sub_presence") or 0.0),
                 deepest_presence=float(_components.get("deepest_sub_presence") or 0.0),
                 envelope=envelope,
                 phrase=_envelope_persistence(recent),
+                evidence=self._evidence,
             )
         )
+
+    def _clear_evidence(self) -> None:
+        self._evidence = 0.0
+        self._positive_seconds = 0.0
+        self._negative_seconds = 0.0
+        self._rise = 0.0
+        self._fall = 0.0
+        self._attack_tau = ATTACK_TAU_WEAK
+        self._release_tau = RELEASE_TAU_HOLD
+        self._target: float | None = None
+        self._character: float | None = None
+        self._spatial_window: float | None = None
+        self._occupancy_factor: float | None = None
+
+    def _apply_measurement(self, measured: dict) -> None:
+        self._character = measured["character"]
+        self._spatial_window = measured["spatial"]
+        self._occupancy_factor = measured["occupancy_factor"]
+        self._rise = measured["rise"]
+        target = measured["target"]
+        self._target = target
+        if target is None:
+            return
+        stepped = _evidence_step(
+            self._evidence,
+            self._positive_seconds,
+            self._negative_seconds,
+            target,
+            measured["rise"],
+            self.hop_seconds,
+        )
+        self._evidence = stepped["evidence"]
+        self._positive_seconds = stepped["positive_seconds"]
+        self._negative_seconds = stepped["negative_seconds"]
+        self._rise = stepped["rise_confidence"]
+        self._fall = stepped["fall_confidence"]
+        self._attack_tau = stepped["attack_tau"]
+        self._release_tau = stepped["release_tau"]
 
     def reset(self) -> None:
         """Drop programme memory. The next active hop starts a new track."""
         self._hops.clear()
+        self._clear_evidence()
+        self._silence_seconds = 0.0
+        self._boundary_armed = False
         self._active = False
         self._segment += 1
 
     def current(self) -> dict:
-        """Slow programme estimate. Pause leaves the population unchanged."""
-        window = self._window(self._hops, PROGRAMME_SECONDS)
-        return _programme(window, self.hop_seconds, total_active=self.active_seconds)
+        """Programme estimate. Pause leaves the evidence state unchanged."""
+        return self._headline()
 
     def compact(self) -> dict:
         """Phrase diagnostics for the live line. Calibration stays in the session file."""
@@ -142,7 +243,9 @@ class BassTemporal:
 
     def programme_view(self) -> dict:
         """Slow statistics for the memory currently on screen."""
-        return _programme_stats(self._window(self._hops, PROGRAMME_SECONDS), self.hop_seconds, self.active_seconds)
+        stats = _programme_stats(self._window(self._hops, PROGRAMME_SECONDS), self.hop_seconds, self.active_seconds)
+        stats.update(self._evidence_diagnostics())
+        return stats
 
     def instant(self) -> dict:
         """Fast spectral character of the latest active hop. This is not the index."""
@@ -152,15 +255,17 @@ class BassTemporal:
         return {"spectral_character": hop.spectral, "frame_bass_character": hop.frame}
 
     def file_score(self) -> dict:
-        """Whole-song programme index, plus the trajectory of the slow memory."""
-        scored = _programme(self._hops, self.hop_seconds, total_active=self.active_seconds)
+        """Programme estimate after the whole song, plus the path of that estimate."""
+        scored = self._headline()
         scored["rolling"] = _distribution(self._trajectory())
         scored["calibration"] = scbi_v031_metadata()
         return scored
 
     def file_programme(self) -> dict:
         """Slow statistics for the whole song."""
-        return _programme_stats(self._hops, self.hop_seconds, self.active_seconds)
+        stats = _programme_stats(self._hops, self.hop_seconds, self.active_seconds)
+        stats.update(self._evidence_diagnostics())
+        return stats
 
     def file_temporal(self) -> dict:
         """Phrase-scale diagnostics over the whole song, including raw frames."""
@@ -212,43 +317,38 @@ class BassTemporal:
         release: float = RELEASE_SECONDS,
         phrase_floor: float = PHRASE_FLOOR,
         programme_floor: float = PROGRAMME_FLOOR,
+        attack_tau_strong: float = ATTACK_TAU_STRONG,
+        evidence_window: float = EVIDENCE_WINDOW_SECONDS,
     ) -> dict:
-        """Programme index using one memory length. Recomputes the envelope; no filtering."""
+        """Replay the evidence state over one slice. Does not filter audio."""
+        del phrase_floor, programme_floor
         count = max(1, int(round(float(window_seconds) / self.hop_seconds)))
-        preroll = max(1, int(round(3.0 / self.hop_seconds)))
-        if len(self._hops) <= count:
-            chosen = self._hops
-            drop = 0
-        else:
-            begin = max(0, len(self._hops) - count - preroll)
-            chosen = self._hops[begin:]
-            drop = len(chosen) - count
-        return _programme_recompute(
+        chosen = self._hops if len(self._hops) <= count else self._hops[-count:]
+        return _replay_evidence(
             chosen,
             self.hop_seconds,
             release=release,
-            phrase_floor=phrase_floor,
-            programme_floor=programme_floor,
-            drop=drop,
-            total_active=self.active_seconds,
+            attack_tau_strong=attack_tau_strong,
+            evidence_window=evidence_window,
+            total_active=len(chosen) * self.hop_seconds,
         )
 
     def grid(self) -> list[dict]:
-        """Release, floor, and slow-window scores from hops that already exist."""
+        """Envelope release, attack constant, and evidence window from stored hops."""
         rows = []
         for release in RELEASE_CANDIDATES:
-            for floor in FLOOR_CANDIDATES:
-                for window in PROGRAMME_WINDOWS_SECONDS:
+            for attack in ATTACK_TAU_CANDIDATES:
+                for window in EVIDENCE_WINDOW_CANDIDATES:
                     scored = self.programme_window(
-                        window,
+                        PROGRAMME_SECONDS,
                         release=release,
-                        phrase_floor=floor,
-                        programme_floor=floor,
+                        attack_tau_strong=attack,
+                        evidence_window=window,
                     )
                     rows.append(
                         {
                             "release": release,
-                            "floor": floor,
+                            "attack_tau": attack,
                             "window": window,
                             "score": scored.get("score"),
                         }
@@ -310,22 +410,44 @@ class BassTemporal:
             best = chosen
         return scores, best
 
+    def _headline(self) -> dict:
+        seconds = self.active_seconds
+        base = _empty_programme(seconds, seconds)
+        base.update(self._evidence_diagnostics())
+        if not self._hops or seconds + 1e-9 < PROGRAMME_WARMUP_SECONDS:
+            return base
+        base["score"] = clamp(100.0 * self._evidence, 0.0, 100.0)
+        base["warming"] = seconds + 1e-9 < PROGRAMME_SECONDS
+        return base
+
+    def _evidence_diagnostics(self) -> dict:
+        phrase = _phrase_factor_value(self._hops, self.hop_seconds)
+        occupancy = self._occupancy_factor
+        return {
+            "rise_confidence": None if not self._hops else self._rise,
+            "fall_confidence": None if not self._hops else self._fall,
+            "positive_evidence_seconds": None if not self._hops else self._positive_seconds,
+            "negative_evidence_seconds": None if not self._hops else self._negative_seconds,
+            "attack_tau_seconds": None if not self._hops else self._attack_tau,
+            "release_tau_seconds": None if not self._hops else self._release_tau,
+            "track_boundary_armed": self._boundary_armed,
+            "spectral_character": self._character,
+            "spatial_stability": self._spatial_window,
+            "phrase_factor": phrase,
+            "programme_factor": occupancy,
+            "temporal_factor": None if phrase is None or occupancy is None else phrase * occupancy,
+            "target": self._target,
+        }
+
     def _trajectory(self) -> list[float]:
-        """Slow-memory scores along the song. Not the primary index."""
+        """Evidence-state scores along the song. The final state is the file score."""
         if not self._hops:
             return []
         stride = max(1, int(round(2.0 / self.hop_seconds)))
         minimum = max(1, int(round(PROGRAMME_WARMUP_SECONDS / self.hop_seconds)))
-        width = max(1, int(round(PROGRAMME_SECONDS / self.hop_seconds)))
         scores = []
         for end in range(minimum, len(self._hops) + 1, stride):
-            scored = _programme(
-                self._hops[max(0, end - width) : end],
-                self.hop_seconds,
-                total_active=end * self.hop_seconds,
-            )
-            if scored.get("score") is not None:
-                scores.append(float(scored["score"]))
+            scores.append(float(clamp(100.0 * self._hops[end - 1].evidence, 0.0, 100.0)))
         return scores
 
 
@@ -497,6 +619,260 @@ def _empty_score(active_seconds: float) -> dict:
         "history_target_seconds": INTEGRATION_SECONDS,
         "history_fill_fraction": _fill(active_seconds),
     }
+
+
+def _evidence_count(hop_seconds: float, window: float = EVIDENCE_WINDOW_SECONDS) -> int:
+    return max(1, int(round(window / hop_seconds)))
+
+
+def _window_evidence(envelopes, spectrals, spatials, energies, phrase_envelopes) -> dict:
+    """Short-window target and rise confidence. Percentiles, not one hop."""
+    env = np.asarray(envelopes, dtype=np.float64)
+    spec = np.asarray(spectrals, dtype=np.float64)
+    empty = {
+        "target": None,
+        "rise": 0.0,
+        "character": None,
+        "spatial": None,
+        "occupancy_factor": None,
+    }
+    if env.size == 0 or spec.size == 0:
+        return empty
+    p25 = float(np.percentile(env, 25))
+    p75 = float(np.percentile(env, 75))
+    p90 = float(np.percentile(env, 90))
+    spectral_p90 = float(np.percentile(spec, 90))
+    now = float(spec[-1])
+    character = _unit(
+        TARGET_P25_WEIGHT * p25
+        + TARGET_P75_WEIGHT * p75
+        + TARGET_P90_WEIGHT * p90
+        + TARGET_SPECTRAL_P90_WEIGHT * spectral_p90
+    )
+    occupancy = float(np.mean(env >= ENVELOPE_PRESENT))
+    phrase = np.asarray(phrase_envelopes, dtype=np.float64)
+    phrase_occupancy = float(np.mean(phrase >= ENVELOPE_PRESENT)) if phrase.size else occupancy
+    spatial = _spatial_of(spatials, spec, energies)
+    spectral_agree = _unit(
+        RISE_P90_WEIGHT * p90
+        + RISE_P75_WEIGHT * p75
+        + RISE_P25_WEIGHT * p25
+        + RISE_NOW_WEIGHT * max(now, 0.0)
+    )
+    occupancy_score = _smooth(_normalize(occupancy, RISE_OCCUPANCY_ANCHORS))
+    phrase_score = _smooth(_normalize(phrase_occupancy, RISE_PHRASE_ANCHORS))
+    spatial_score = 0.0 if spatial is None else spatial
+    rise = _unit(
+        spectral_agree
+        * (0.50 + 0.50 * occupancy_score)
+        * (0.70 + 0.30 * phrase_score)
+        * (0.75 + 0.25 * spatial_score)
+    )
+    if spatial is None:
+        return {
+            "target": None,
+            "rise": rise,
+            "character": character,
+            "spatial": None,
+            "occupancy_factor": None,
+        }
+    factor = _bounded_factor(_normalize(occupancy, EVIDENCE_OCCUPANCY_ANCHORS), EVIDENCE_OCCUPANCY_FLOOR)
+    return {
+        "target": _unit(character * spatial * factor),
+        "rise": rise,
+        "character": character,
+        "spatial": spatial,
+        "occupancy_factor": factor,
+    }
+
+
+def _spatial_of(spatials, spectrals, energies) -> float | None:
+    weighted: list[tuple[float, float]] = []
+    plain: list[float] = []
+    for spatial, spectral, energy in zip(spatials, spectrals, energies):
+        if spatial is None:
+            continue
+        plain.append(float(spatial))
+        if float(spectral) >= ENVELOPE_PRESENT and float(energy) > 0.0:
+            weighted.append((float(energy), float(spatial)))
+    if weighted:
+        weight = sum(item[0] for item in weighted)
+        if weight > 0.0:
+            return float(sum(energy * spatial for energy, spatial in weighted) / weight)
+    if not plain:
+        return None
+    return float(np.mean(plain))
+
+
+def _evidence_step(
+    evidence: float,
+    positive: float,
+    negative: float,
+    target: float,
+    rise: float,
+    dt: float,
+    *,
+    strong: float = ATTACK_TAU_STRONG,
+    moderate: float = ATTACK_TAU_MODERATE,
+    weak: float = ATTACK_TAU_WEAK,
+) -> dict:
+    """Move the evidence state toward the measured target. Not a mean of scores."""
+    attack = _attack_tau(rise, strong, moderate, weak)
+    if target + CONTRARY_MARGIN >= evidence:
+        negative = 0.0
+        positive += dt
+        tau = attack
+    else:
+        positive = 0.0
+        negative += dt
+        tau = _release_tau(negative)
+    alpha = 1.0 - math.exp(-dt / tau) if tau > 0.0 else 1.0
+    updated = _unit(evidence + (target - evidence) * alpha)
+    return {
+        "evidence": updated,
+        "positive_seconds": positive,
+        "negative_seconds": negative,
+        "rise_confidence": rise,
+        "fall_confidence": _fall_confidence(negative),
+        "attack_tau": attack,
+        "release_tau": _release_tau(negative),
+    }
+
+
+def _attack_tau(rise: float, strong: float, moderate: float, weak: float) -> float:
+    rise = _unit(rise)
+    if rise <= RISE_MODERATE:
+        blend = 0.0 if RISE_MODERATE <= 0.0 else rise / RISE_MODERATE
+        return weak + (moderate - weak) * blend
+    if rise >= RISE_STRONG:
+        return strong
+    blend = (rise - RISE_MODERATE) / (RISE_STRONG - RISE_MODERATE)
+    return moderate + (strong - moderate) * blend
+
+
+def _release_tau(seconds: float) -> float:
+    if seconds <= RELEASE_HOLD_SECONDS:
+        return RELEASE_TAU_HOLD
+    if seconds <= RELEASE_SLOW_SECONDS:
+        span = RELEASE_SLOW_SECONDS - RELEASE_HOLD_SECONDS
+        blend = 0.0 if span <= 0.0 else (seconds - RELEASE_HOLD_SECONDS) / span
+        return RELEASE_TAU_HOLD + (RELEASE_TAU_SLOW - RELEASE_TAU_HOLD) * blend
+    if seconds >= RELEASE_SUSTAINED_SECONDS:
+        return RELEASE_TAU_SUSTAINED
+    span = RELEASE_SUSTAINED_SECONDS - RELEASE_SLOW_SECONDS
+    blend = 0.0 if span <= 0.0 else (seconds - RELEASE_SLOW_SECONDS) / span
+    return RELEASE_TAU_SLOW + (RELEASE_TAU_SUSTAINED - RELEASE_TAU_SLOW) * blend
+
+
+def _fall_confidence(seconds: float) -> float:
+    if seconds <= 0.0 or RELEASE_SUSTAINED_SECONDS <= 0.0:
+        return 0.0
+    ratio = seconds / RELEASE_SUSTAINED_SECONDS
+    if ratio >= 1.0:
+        return 1.0
+    return ratio * ratio * (3.0 - 2.0 * ratio)
+
+
+def _replay_evidence(
+    hops: list[_Hop],
+    hop_seconds: float,
+    *,
+    release: float,
+    attack_tau_strong: float,
+    evidence_window: float,
+    total_active: float,
+) -> dict:
+    seconds = len(hops) * hop_seconds
+    base = _empty_programme(seconds, total_active)
+    if not hops:
+        return base
+    spectral = np.asarray([hop.spectral for hop in hops], dtype=np.float64)
+    envelopes = (
+        np.asarray([hop.envelope for hop in hops], dtype=np.float64)
+        if abs(release - RELEASE_SECONDS) < 1e-9
+        else _envelopes(spectral, hop_seconds, release)
+    )
+    spatials = [hop.spatial for hop in hops]
+    energies = [hop.energy for hop in hops]
+    scale = attack_tau_strong / ATTACK_TAU_STRONG if ATTACK_TAU_STRONG else 1.0
+    strong = ATTACK_TAU_STRONG * scale
+    moderate = ATTACK_TAU_MODERATE * scale
+    weak = ATTACK_TAU_WEAK * scale
+    width = _evidence_count(hop_seconds, evidence_window)
+    phrase_width = max(1, int(round(PHRASE_SECONDS / hop_seconds)))
+    evidence = 0.0
+    positive = 0.0
+    negative = 0.0
+    last = None
+    measured = None
+    for index in range(len(hops)):
+        begin = max(0, index + 1 - width)
+        phrase_begin = max(0, index + 1 - phrase_width)
+        measured = _window_evidence(
+            envelopes[begin : index + 1],
+            spectral[begin : index + 1],
+            spatials[begin : index + 1],
+            energies[begin : index + 1],
+            envelopes[phrase_begin : index + 1],
+        )
+        if measured["target"] is None:
+            continue
+        last = _evidence_step(
+            evidence,
+            positive,
+            negative,
+            measured["target"],
+            measured["rise"],
+            hop_seconds,
+            strong=strong,
+            moderate=moderate,
+            weak=weak,
+        )
+        evidence = last["evidence"]
+        positive = last["positive_seconds"]
+        negative = last["negative_seconds"]
+    if measured is not None:
+        base["spectral_character"] = measured["character"]
+        base["spatial_stability"] = measured["spatial"]
+        base["programme_factor"] = measured["occupancy_factor"]
+    if last is not None:
+        base["rise_confidence"] = last["rise_confidence"]
+        base["fall_confidence"] = last["fall_confidence"]
+        base["positive_evidence_seconds"] = last["positive_seconds"]
+        base["negative_evidence_seconds"] = last["negative_seconds"]
+        base["attack_tau_seconds"] = last["attack_tau"]
+        base["release_tau_seconds"] = last["release_tau"]
+        base["target"] = None if measured is None else measured["target"]
+    if last is not None and seconds + 1e-9 >= PROGRAMME_WARMUP_SECONDS:
+        base["score"] = clamp(100.0 * evidence, 0.0, 100.0)
+        base["warming"] = seconds + 1e-9 < PROGRAMME_SECONDS
+    return base
+
+
+def _phrase_factor_value(hops: list[_Hop], hop_seconds: float) -> float | None:
+    if not hops:
+        return None
+    count = max(1, int(round(PHRASE_SECONDS / hop_seconds)))
+    phrase = np.asarray([hop.phrase for hop in hops[-count:]], dtype=np.float64)
+    evidence = (
+        0.45 * float(np.median(phrase))
+        + 0.35 * float(np.mean(phrase))
+        + 0.20 * float(np.percentile(phrase, 25))
+    )
+    return _bounded_factor(_unit(evidence), PHRASE_FLOOR)
+
+
+def _unit(value: float) -> float:
+    if value < 0.0:
+        return 0.0
+    if value > 1.0:
+        return 1.0
+    return float(value)
+
+
+def _smooth(value: float) -> float:
+    value = _unit(value)
+    return value * value * (3.0 - 2.0 * value)
 
 
 def _next_envelope(previous: float, value: float, hop_seconds: float, release: float) -> float:
@@ -674,6 +1050,14 @@ def _empty_programme(seconds: float, total_active: float) -> dict:
         "median_bass_gap_seconds": None,
         "lf_pulse_contrast_db": None,
         "total_active_seconds": total_active,
+        "rise_confidence": None,
+        "fall_confidence": None,
+        "positive_evidence_seconds": None,
+        "negative_evidence_seconds": None,
+        "attack_tau_seconds": None,
+        "release_tau_seconds": None,
+        "track_boundary_armed": False,
+        "target": None,
     }
 
 

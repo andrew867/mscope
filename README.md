@@ -218,18 +218,25 @@ programme 90 seconds of active programme            what kind of low end is this
 
 The number on the levels line is the programme estimate. `NOW` on the diagnostic line is the latest hop, scaled to 0–100, and it is not a second SCBI. `OCC`, `PULSE`, and `GAP` describe the phrase.
 
-The phrase layer follows a bass envelope. A rise is immediate. A dip decays with a 0.60 second release, so a quarter-note pattern does not fall to zero between hits. Pause does not decay the envelope, because a paused hop is not stored. Speech or a breakdown without bass is stored, and a long ordinary section does move the programme estimate down.
+The phrase layer follows a bass envelope. A rise is immediate. A dip decays with a 0.60 second release, so a quarter-note pattern does not fall to zero between hits. Pause does not decay the envelope, because a paused hop is not stored. Speech or a breakdown without bass is stored.
+
+The displayed index does not average earlier scores. Every active hop measures a 4 second target from the envelope percentiles, the spectral p90, spatial stability on qualifying bass, and occupancy. Rise confidence uses those same normalized levels, with the latest hop as a small term, so one kick cannot select the fast attack. The evidence state then moves toward that target:
 
 ```text
-demonstrated = 0.40 * p75(spectral) + 0.35 * p90(spectral) + 0.25 * median(envelope)
-phrase_factor = 0.60 + 0.40 * smoothstep(phrase evidence)
-programme_factor = 0.65 + 0.35 * smoothstep(long-term envelope occupancy)
-SCBI 0.3.1 = clamp(100 * demonstrated * spatial * phrase_factor * programme_factor, 0, 100)
+target = envelope/spectral blend * spatial * occupancy factor
+rise   = spectral agreement * occupancy * phrase occupancy * spatial
+
+attack tau = 25 s below rise 0.40, 12.5 s at 0.40, 4 s at or above rise 0.72
+release tau = 140 s for the first 8 s of contrary programme,
+              36 s by 30 s, 14 s by 75 s
+
+evidence += (target - evidence) * (1 - exp(-hop / tau))
+SCBI = clamp(100 * evidence, 0, 100)
 ```
 
-The two floors multiply to 0.39, so weak persistence can demote a score and cannot turn a deep centred programme into a single-digit reading. A file score uses the whole song. The report still stores the trajectory of the 90 second memory. Under 5 seconds the score is null. From 5 seconds until the memory is full it is marked warming and shown with a trailing `~`. The score is not scaled down just because the memory is still filling: early evidence is allowed to read high.
+Strong repeated deep bass therefore reaches a high reading in well under half a minute. The first several seconds of a bass-light passage barely move an established reading, and `NOW` on that hop can be near zero while SCBI stays high. A long ordinary section does bring the index down. A file score is the evidence state after the whole song. The report also stores the path of that state. Under 5 seconds the score is null. Until 90 seconds of active programme it is marked warming and shown with a trailing `~`. The score is not scaled down just because the memory is still filling.
 
-Press `R` during a live session to clear the memory when the track changes. The same action is `reset_scbi_history()` for a later player or metadata hook. The acknowledgement stays on the existing overrun line. Gapless playback is why silence alone is not the reset.
+Press `R` during a live session to clear the memory when the track changes. The same action is `reset_scbi_history()` for a later player or metadata hook. The acknowledgement stays on the existing overrun line. Two seconds of digital silence arms a boundary and the next active programme starts clean. The silence itself does not pull the score down, and playback that resumes before the threshold keeps its history. Gapless playback is why silence alone is not the only reset.
 
 Full-band silence still leaves SCBI null. Wide content above the bass bands does not reduce the score. Uniform gain does not move it. Pulse contrast stays a diagnostic.
 
@@ -270,7 +277,7 @@ python tools/scbi_calibrate.py calibration.json --output scbi-calibration
 }
 ```
 
-The tool writes CSV and JSON for SCBI `0.1.0`, `0.2.0`, `0.3.0`, and `0.3.1`. It compares phrase windows of 5, 10, 15, 20, and 30 seconds, and programme memories of 45, 60, 90, and 120 seconds, across release times and temporal floors. It does not invent a row when a path is missing. Replace the paths with the files on your machine. The class is a label for the separation report. It does not change an individual score.
+The tool writes CSV and JSON for SCBI `0.1.0`, `0.2.0`, `0.3.0`, and `0.3.1`. It compares phrase windows of 5, 10, 15, 20, and 30 seconds, programme memories of 45, 60, 90, and 120 seconds, and a grid of envelope release, attack constant, and 3 to 5 second evidence windows. It does not invent a row when a path is missing. Replace the paths with the files on your machine. The class is a label for the separation report. It does not change an individual score.
 
 `0.3.0` live readings that motivated `0.3.1` included Jealous Type at 42 and 62, Paint The Town Red at 28, Agora Hills at 59, and Get Into It (Yuh) at 8.5, all on passages that listening called strong. Those figures are evidence about `0.3.0`. They are not target scores.
 

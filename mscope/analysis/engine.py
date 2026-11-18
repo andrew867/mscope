@@ -36,6 +36,7 @@ class StreamingAnalyzer:
         channels_in: int = 2,
         *,
         track_levels: bool = True,
+        boundary_silence_seconds: float | None = None,
     ) -> None:
         if sample_rate <= 0:
             raise ValueError("Sample rate must be positive")
@@ -61,7 +62,15 @@ class StreamingAnalyzer:
             else None
         )
         self.temporal = (
-            BassTemporal(self.sample_rate, hop_frames, silence, config.clip_threshold) if track_levels else None
+            BassTemporal(
+                self.sample_rate,
+                hop_frames,
+                silence,
+                config.clip_threshold,
+                boundary_silence_seconds=boundary_silence_seconds,
+            )
+            if track_levels
+            else None
         )
         self.welch = WelchAccumulator(
             self.sample_rate,

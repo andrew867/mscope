@@ -154,6 +154,17 @@ def _fields(report: dict, temporal) -> dict:
     fields["scbi_0_2"] = _score(compute_scbi_v02(detail, low, fullband_silent=silent))
     fields["scbi_0_3"] = _score(report.get("scbi_legacy"))
     fields["scbi_0_3_1"] = _score(report.get("scbi"))
+    current = report.get("scbi") or {}
+    for key in (
+        "rise_confidence",
+        "fall_confidence",
+        "positive_evidence_seconds",
+        "negative_evidence_seconds",
+        "attack_tau_seconds",
+        "release_tau_seconds",
+        "track_boundary_armed",
+    ):
+        fields[key] = current.get(key)
     slow = report.get("scbi_programme") or {}
     for key in (
         "qualifying_bass_fraction",
@@ -212,7 +223,7 @@ def _fields(report: dict, temporal) -> dict:
 
 
 def _separation(rows: list[dict]) -> list[dict]:
-    """How each release/floor/window orders the labeled classes. Not a mix ranking."""
+    """How each release/attack/window orders the labeled classes. Not a mix ranking."""
     buckets: dict[str, list[dict]] = {}
     for row in rows:
         if row.get("error") or not row.get("grid"):
@@ -226,7 +237,7 @@ def _separation(rows: list[dict]) -> list[dict]:
     for bucket, members in buckets.items():
         for member in members:
             for item in member["grid"]:
-                key = (item["release"], item["floor"], item["window"])
+                key = (item["release"], item.get("attack_tau", item.get("floor")), item["window"])
                 combos.setdefault(key, {}).setdefault(bucket, []).append(item.get("score"))
     ranked = []
     for key, groups in combos.items():
@@ -237,7 +248,7 @@ def _separation(rows: list[dict]) -> list[dict]:
         ranked.append(
             {
                 "release": key[0],
-                "floor": key[1],
+                "attack_tau": key[1],
                 "window": key[2],
                 "positive_mean": sum(positive) / len(positive),
                 "ordinary_mean": sum(ordinary) / len(ordinary),
