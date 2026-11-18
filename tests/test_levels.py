@@ -221,6 +221,9 @@ def test_levels_below_the_floor_are_silence():
 def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     assert dbfs(None) == "-inf"
     assert dbfs(-22.34, 1) == "-22.3"
+    assert dbfs(-150.0, 1) == "-150.0"
+    assert dbfs(-1915.9, 1) == "-inf"
+    assert dbfs(-6431.5, 1) == "-inf"
     assert mono_delta_text({"mono_energy_delta_db": None, "stereo_energy": 0.2, "mid_energy": 0.0}) == "-inf"
     assert mono_delta_text({"mono_energy_delta_db": None, "stereo_energy": 0.0, "mid_energy": 0.0}) == "—"
     state = {
@@ -303,3 +306,45 @@ def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     busy = dict(state)
     busy["flags"] = [{"severity": "warning", "message": f"flag {index}"} for index in range(8)]
     assert len(render_text(quiet, width=100).splitlines()) == len(render_text(busy, width=100).splitlines())
+
+
+def test_digital_silence_flushes_band_filters_and_levels():
+    import mscope.dsp.levels as levels
+
+    config = AnalysisConfig(fft_size=2048, lufs=False, true_peak=False, include_timeline=False)
+    silence = db_to_amplitude(config.silence_dbfs)
+    tracker = BandLevelTracker(48000, list(config.bands), silence, config.clip_threshold, hop_frames=4800)
+    tone = sine(1000.0, 0.1, 0.2)
+    tracker.push(tone, tone.copy())
+    zeros = np.zeros(4800)
+    calls = {"n": 0}
+    real = levels.sosfilt
+
+    def wrapped(*args, **kwargs):
+        calls["n"] += 1
+        return real(*args, **kwargs)
+
+    levels.sosfilt = wrapped
+    try:
+        flushed = False
+        for _ in range(100):
+            before = calls["n"]
+            tracker.push(zeros, zeros.copy())
+            if calls["n"] == before:
+                flushed = True
+                break
+        assert flushed, "band filters never flushed during silence"
+        calls["n"] = 0
+        for _ in range(10):
+            tracker.push(zeros, zeros.copy())
+        assert calls["n"] == 0
+    finally:
+        levels.sosfilt = real
+    window = RollingLevelWindow(48000 * 3)
+    window.add(tracker.push(zeros, zeros.copy()))
+    report = window.report(None, silence_amplitude=silence, clip_threshold=config.clip_threshold)
+    for fields in report.values():
+        assert fields["stereo_rms_dbfs"] is None
+        assert fields["stereo_peak_dbfs"] is None
+        assert dbfs(fields["stereo_rms_dbfs"]) == "-inf"
+        assert dbfs(fields["stereo_peak_dbfs"]) == "-inf"

@@ -30,15 +30,31 @@ from scipy.signal import butter, sosfilt
 
 from mscope.dsp.energy import EnergyAccumulator, stereo_metrics
 from mscope.dsp.matrix import mid_side
-from mscope.dsp.numbers import finite, floor_db
+from mscope.dsp.numbers import DB_FLOOR, finite, floor_db
 
 BAND_FILTER_ORDER = 4
 # Edges closer than this are the same filter. Band declarations are in Hz.
 _EDGE_DIGITS = 6
+# Just below the displayed silence floor. A rung-out Butterworth falls into
+# denormals, and those states make the next silent block tens of times slower
+# while printing peaks around -6000 dB. Flush them to exact zero instead.
+FLUSH_AMPLITUDE = 10.0 ** ((DB_FLOOR - 10.0) / 20.0)
 
 
 def edge_key(low_hz: float, high_hz: float) -> tuple[float, float]:
     return (round(float(low_hz), _EDGE_DIGITS), round(float(high_hz), _EDGE_DIGITS))
+
+
+def _peak(samples: np.ndarray) -> float:
+    if samples.size == 0:
+        return 0.0
+    return float(np.max(np.abs(samples)))
+
+
+def _zi_quiet(zi: np.ndarray | None) -> bool:
+    if zi is None or zi.size == 0:
+        return True
+    return float(np.max(np.abs(zi))) <= FLUSH_AMPLITUDE
 
 
 def design_band_sos(sample_rate: int, low_hz: float, high_hz: float) -> np.ndarray | None:
@@ -178,6 +194,7 @@ class BandLevelTracker:
             return {}
         left = np.ascontiguousarray(left, dtype=np.float64)
         right = np.ascontiguousarray(right, dtype=np.float64)
+        input_quiet = _peak(left) <= FLUSH_AMPLITUDE and _peak(right) <= FLUSH_AMPLITUDE
         stats: dict[tuple[float, float], dict] = {}
         filtered: dict[tuple[float, float], tuple[np.ndarray, np.ndarray] | None] = {}
         for key, group in self._groups.items():
@@ -187,8 +204,22 @@ class BandLevelTracker:
                 stats[key] = _empty_block(count)
                 filtered[key] = None
                 continue
-            filtered_l, group["zi_l"] = sosfilt(sos, left, zi=group["zi_l"])
-            filtered_r, group["zi_r"] = sosfilt(sos, right, zi=group["zi_r"])
+            if input_quiet and _zi_quiet(group["zi_l"]) and _zi_quiet(group["zi_r"]):
+                group["energy"].advance_silence(count)
+                stats[key] = _empty_block(count)
+                filtered[key] = None
+                continue
+            filtered_l, zi_l = sosfilt(sos, left, zi=group["zi_l"])
+            filtered_r, zi_r = sosfilt(sos, right, zi=group["zi_r"])
+            if _peak(filtered_l) <= FLUSH_AMPLITUDE and _peak(filtered_r) <= FLUSH_AMPLITUDE:
+                group["zi_l"] = np.zeros_like(zi_l)
+                group["zi_r"] = np.zeros_like(zi_r)
+                group["energy"].advance_silence(count)
+                stats[key] = _empty_block(count)
+                filtered[key] = None
+                continue
+            group["zi_l"] = zi_l
+            group["zi_r"] = zi_r
             group["energy"].push(filtered_l, filtered_r)
             stats[key] = block_stats(filtered_l, filtered_r)
             filtered[key] = (filtered_l, filtered_r)

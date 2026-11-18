@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import math
+
+from mscope.dsp.numbers import DB_FLOOR
+
 
 def num(value, digits: int = 2) -> str:
     if value is None:
@@ -22,10 +26,16 @@ def plain_number(value, digits: int = 2) -> str:
 
 
 def dbfs(value, digits: int = 1) -> str:
-    """Human level. JSON keeps null; the screen shows -inf for a silent measurement."""
+    """Human level. JSON keeps null; the screen shows -inf for silence or a denormal."""
     if value is None:
         return "-inf"
-    return f"{float(value):.{digits}f}"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "-inf"
+    if not math.isfinite(number) or number < DB_FLOOR:
+        return "-inf"
+    return f"{number:.{digits}f}"
 
 
 def mono_delta_text(band: dict) -> str:
