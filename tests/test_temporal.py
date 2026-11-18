@@ -206,6 +206,62 @@ def test_hop_slices_do_not_add_a_filter_pass():
     assert analyzer.temporal.active_seconds == pytest.approx(1.0, abs=0.02)
 
 
+def test_live_programme_line_clears_when_the_meter_window_is_silent():
+    from types import SimpleNamespace
+
+    from mscope.analysis.realtime import ROLLING_SECONDS, _History, _snapshot
+
+    analyzer = _analyzer()
+    rate = 48000
+    audio = _bursts(8.0, 0.10, 0.40)
+    _feed(analyzer, audio)
+    held = analyzer.temporal.current()["score"]
+    assert held is not None and held > 40.0
+    history = _History(int(ROLLING_SECONDS * rate))
+    tail = audio[-history.capacity :]
+    history.append(tail, tail.copy())
+    capture = SimpleNamespace(sample_rate=rate, channels=2, kind="test", description="fixture")
+    ring = SimpleNamespace(stats=lambda: {"overruns": 0})
+    instant = int(0.4 * rate)
+
+    def snap():
+        return _snapshot(history, capture, analyzer, analyzer.config, instant, ring, None, None)
+
+    playing = snap()
+    assert playing["scbi"] == pytest.approx(held, abs=0.5)
+    assert playing["scbi_now"] is not None
+    assert playing["scbi_temporal"]["bass_occupancy"] is not None
+    assert playing["scbi_temporal"]["lf_pulse_contrast_db"] is not None
+
+    pause = np.zeros(rate)
+    _feed(analyzer, pause)
+    history.append(pause, pause.copy())
+    assert analyzer.temporal.current()["score"] == pytest.approx(held, abs=0.5)
+    during = snap()
+    assert during["scbi"] == pytest.approx(held, abs=0.5)
+    assert during["stereo_rms_dbfs"] is not None
+
+    silence = np.zeros(history.capacity)
+    _feed(analyzer, silence)
+    history.append(silence, silence.copy())
+    assert analyzer.temporal.current()["score"] == pytest.approx(held, abs=0.5)
+    quiet = snap()
+    assert quiet["stereo_rms_dbfs"] is None
+    assert quiet["scbi"] is None
+    assert quiet["scbi_now"] is None
+    assert quiet["scbi_temporal"] is None
+    assert quiet["scbi_attack"] is None
+    text = render_text({**quiet, "scbi_debug": True}, width=120)
+    assert "SCBI —" in text
+    assert "OCC —" in text
+    assert "PULSE —" in text
+    assert "NOW —" in text
+    assert "GAP —" in text
+    assert "EV —" in text
+    assert "ATK —" in text
+    assert "L -inf" in text
+
+
 def test_reset_notice_stays_on_the_existing_line():
     base = {
         "header": "fixture",

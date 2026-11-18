@@ -341,6 +341,11 @@ def _snapshot(
         "gap_attack_slowdown": current.get("gap_attack_slowdown"),
         "attack_tau_effective": current.get("attack_tau_effective"),
     }
+    # The programme memory stays frozen across a pause. Once the same window
+    # that drives the meters is below the silence floor, the live line clears
+    # with them instead of holding the last score, occupancy, pulse, NOW, and gap.
+    if (report.get("analysis") or {}).get("stereo_rms_dbfs") is None:
+        _clear_programme_readout(model)
     model["scbi_reset_until"] = None
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)
@@ -355,6 +360,17 @@ def _snapshot(
         model["telemetry_dropped"] = dropped
         model["telemetry_errors"] = errors
     return model
+
+
+def _clear_programme_readout(model: dict) -> None:
+    """Blank the live programme line. This does not reset the stored score."""
+    model["scbi"] = None
+    model["scbi_warming"] = False
+    model["scbi_temporal"] = None
+    model["scbi_now"] = None
+    model["scbi_programme"] = None
+    model["scbi_attack"] = None
+    model["scbi_fast"] = None
 
 
 def _waiting(capture) -> dict:
