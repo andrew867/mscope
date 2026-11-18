@@ -44,10 +44,10 @@ DEFINITIONS = {
         "phase remain the Welch one-sided spectrum."
     ),
     "scbi": (
-        "experimental SCBI. New reports use 0.2.0: 100 * bass character * low-frequency spatial stability. "
-        "Bass character uses relative 20-60 Hz level, 60-120 Hz level, the share of LF energy below 60 Hz, "
-        "and relative 20-120 Hz level. Spatial stability is the SCBI 0.1 center, balance, and correlation term. "
-        "A uniform gain change does not move the score. Reports that already store 0.1.0 keep that score. "
+        "experimental SCBI. New reports use 0.3.0: 100 * spectral character * temporal persistence * "
+        "low-frequency spatial stability. Spectral character gives 20-40 Hz its own weight. Persistence is the "
+        "active-programme history, so a pause does not count as bass-free music. Reports that already store "
+        "0.1.0 or 0.2.0 keep that score. A uniform gain change does not move the score. "
         "It is not a standardized audio metric and it is not an overall rating of mix quality."
     ),
     "low_frequency": (

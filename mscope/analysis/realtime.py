@@ -195,6 +195,14 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
                 _offer_interval(live_log, last, analyzer, ring)
 
 
+def _live_scbi(analyzer, interval: dict):
+    """Persistence-aware score when the session has a history, otherwise the interval score."""
+    temporal = getattr(analyzer, "temporal", None)
+    if temporal is None:
+        return interval.get("scbi")
+    return temporal.current()
+
+
 def _offer_interval(live_log: LiveLog, interval: dict, analyzer: StreamingAnalyzer, ring: RingBuffer) -> None:
     """Hand a finished interval to the writer. This does not touch the disk."""
     dropped, errors = live_log.counters()
@@ -215,7 +223,8 @@ def _offer_interval(live_log: LiveLog, interval: dict, analyzer: StreamingAnalyz
         "overall": interval["overall"],
         "bands": interval["bands"],
         "low_frequency": low_frequency_compact(interval.get("low_frequency")),
-        "scbi": scbi_compact(interval.get("scbi")),
+        "scbi": scbi_compact(_live_scbi(analyzer, interval)),
+        "scbi_temporal": None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.compact(),
     }
     live_log.offer(record)
 
@@ -276,15 +285,15 @@ def _snapshot(
             analysis.get("stereo_energy"),
         )
         model["low_frequency"] = low_frequency_display(low_frequency)
-        scored = compute_scbi_v02(
-            model["bands"],
-            low_frequency,
-            fullband_silent=fullband_silent(analysis),
-        )
+        fast = compute_scbi_v02(model["bands"], low_frequency, fullband_silent=fullband_silent(analysis))
+        model["scbi_fast"] = None if fast is None else fast.get("score")
     else:
         model["low_frequency"] = None
-        scored = None
-    model["scbi"] = None if scored is None else scored.get("score")
+        model["scbi_fast"] = None
+    current = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.current()
+    model["scbi"] = None if current is None else current.get("score")
+    model["scbi_warming"] = bool(current.get("warming")) if current is not None else False
+    model["scbi_temporal"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.compact()
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)
     model["correlation_rolling"] = report["analysis"].get("correlation")
@@ -325,6 +334,8 @@ def _waiting(capture) -> dict:
         "flags": [],
         "experimental": None,
         "scbi": None,
+        "scbi_warming": False,
+        "scbi_temporal": None,
         "low_frequency": None,
         "overruns": 0,
         "logging": False,

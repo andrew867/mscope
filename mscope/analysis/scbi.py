@@ -16,12 +16,13 @@ from mscope.dsp.numbers import clamp, finite
 
 SCBI_VERSION = "0.1.0"
 SCBI_V02_VERSION = "0.2.0"
+SCBI_V03_VERSION = "0.3.0"
 # Changing a value below changes scores. Bump the SCBI version that uses it.
 BALANCE_MODIFIER = 0.25
 PHASE_MODIFIER = 0.25
 ENERGY_EPSILON = 1e-12
-# File reports keep a 0.1 score beside 0.2 during calibration. Set this false
-# to stop the extra calculation after the anchors settle.
+# File reports keep the previous SCBI beside the current one during calibration.
+# Set this false to stop the extra calculation after the anchors settle.
 INCLUDE_SCBI_LEGACY = True
 
 # Provisional SCBI 0.2 anchors. A change here requires SCBI_V02_VERSION to move.
@@ -42,6 +43,44 @@ CHARACTER_ANCHORS = {
     "deep_sub_share": (0.05, 0.45),
     "broad_lf_relative_db": (-28.0, -6.0),
 }
+
+# Provisional SCBI 0.3 constants. They do not change SCBI 0.2.
+# A later change requires SCBI_V03_VERSION to move. Re-tune from the calibration
+# tool. These are not measurements of any released recording.
+SPECTRAL_WEIGHTS = {
+    "deep_sub_presence": 0.30,
+    "deepest_sub_presence": 0.20,
+    "low_bass_presence": 0.25,
+    "deep_sub_share_score": 0.15,
+    "broad_lf_presence": 0.10,
+}
+SPECTRAL_ANCHORS = {
+    "deep_sub_relative_db": (-22.0, -6.0),
+    "deepest_sub_relative_db": (-30.0, -10.0),
+    "low_bass_relative_db": (-30.0, -8.0),
+    "deep_sub_share": (0.05, 0.45),
+    "broad_lf_relative_db": (-28.0, -6.0),
+}
+TEMPORAL_WEIGHTS = {
+    "frame_character_median": 0.35,
+    "frame_character_p25": 0.25,
+    "occupancy_score": 0.25,
+    "strong_occupancy_score": 0.15,
+}
+# A pure sub tone's frame character saturates near 0.70, so 0.75 never treated it as strong.
+# The low floors also let a short pulse, after filter ringing, nearly fill the occupancy term.
+OCCUPANCY_ANCHORS = (0.40, 0.85)
+STRONG_OCCUPANCY_ANCHORS = (0.40, 0.85)
+BASS_PRESENT_CHARACTER = 0.50
+BASS_STRONG_CHARACTER = 0.65
+# Full-band RMS at or above the enter level is programme. Falling through the
+# exit level is pause or noise. The gap is hysteresis against gate chatter.
+ACTIVITY_ENTER_DBFS = -60.0
+ACTIVITY_EXIT_DBFS = -63.0
+INTEGRATION_SECONDS = 15.0
+WARMUP_MIN_SECONDS = 3.0
+HOP_SECONDS = 0.1
+CALIBRATION_WINDOWS_SECONDS = (5.0, 10.0, 15.0, 20.0, 30.0)
 
 
 @dataclass(frozen=True)
@@ -84,6 +123,15 @@ def scbi_compact(result: dict | None) -> dict | None:
     """Live record. Calibration stays in the session file."""
     if not result:
         return None
+    if result.get("version") == SCBI_V03_VERSION:
+        return {
+            "version": result["version"],
+            "score": result.get("score"),
+            "spectral_character": result.get("spectral_character"),
+            "temporal_persistence": result.get("temporal_persistence"),
+            "spatial_stability": result.get("spatial_stability"),
+            "warming": bool(result.get("warming")),
+        }
     if result.get("version") == SCBI_V02_VERSION:
         return {
             "version": result["version"],
@@ -124,18 +172,73 @@ def scbi_v02_metadata() -> dict:
     }
 
 
-def scbi_legacy(bands: list[dict] | None, *, fullband_silent: bool) -> dict | None:
-    """SCBI 0.1 beside the current score. Remove this after calibration."""
+def scbi_v03_metadata() -> dict:
+    """SCBI 0.3 calibration stored once per report or live session."""
+    return {
+        "version": SCBI_V03_VERSION,
+        "experimental": True,
+        "provisional": True,
+        "legacy_version": SCBI_V02_VERSION,
+        "spectral_weights": dict(SPECTRAL_WEIGHTS),
+        "spectral_anchors": {name: [anchor[0], anchor[1]] for name, anchor in SPECTRAL_ANCHORS.items()},
+        "temporal_weights": dict(TEMPORAL_WEIGHTS),
+        "occupancy_anchors": list(OCCUPANCY_ANCHORS),
+        "strong_occupancy_anchors": list(STRONG_OCCUPANCY_ANCHORS),
+        "bass_present_character": BASS_PRESENT_CHARACTER,
+        "bass_strong_character": BASS_STRONG_CHARACTER,
+        "activity_enter_dbfs": ACTIVITY_ENTER_DBFS,
+        "activity_exit_dbfs": ACTIVITY_EXIT_DBFS,
+        "integration_seconds": INTEGRATION_SECONDS,
+        "warmup_min_seconds": WARMUP_MIN_SECONDS,
+        "hop_seconds": HOP_SECONDS,
+        "presence": "smoothstep",
+        "score": "100 * spectral_character * temporal_persistence * spatial_stability",
+        "file_score": "median of valid rolling scores",
+        "pause": "inactive hops are not stored and do not age the active-programme history",
+    }
+
+
+def scbi_legacy(bands: list[dict] | None, low_frequency: dict | None, *, fullband_silent: bool) -> dict | None:
+    """SCBI 0.2 beside the current score. Remove this after calibration."""
     if not INCLUDE_SCBI_LEGACY:
         return None
-    result = compute_scbi(bands, fullband_silent=fullband_silent)
+    result = compute_scbi_v02(bands, low_frequency, fullband_silent=fullband_silent)
     if result is None:
         return None
     return {**result, "role": "legacy"}
 
 
+def frame_bass_character(low_frequency: dict | None) -> float | None:
+    """Hop spectral character from the SCBI 0.2 features. Spatial stability stays out."""
+    if not low_frequency:
+        return None
+    character, _components = _bass_character(low_frequency)
+    return character
+
+
+def spectral_character(low_frequency: dict | None) -> tuple[float | None, dict]:
+    """SCBI 0.3 spectral term. 20-40 Hz has its own weight and is not mandatory."""
+    if not low_frequency:
+        return None, {}
+    values = {
+        "deep_sub_presence": "deep_sub_relative_db",
+        "deepest_sub_presence": "deepest_sub_relative_db",
+        "low_bass_presence": "low_bass_relative_db",
+        "deep_sub_share_score": "deep_sub_share",
+        "broad_lf_presence": "broad_lf_relative_db",
+    }
+    components: dict[str, float] = {}
+    for name, key in values.items():
+        if key not in low_frequency:
+            return None, {}
+        floor, ceiling = SPECTRAL_ANCHORS[key]
+        components[name] = _smooth_presence(low_frequency.get(key), floor, ceiling)
+    character = sum(SPECTRAL_WEIGHTS[name] * components[name] for name in SPECTRAL_WEIGHTS)
+    return character, components
+
+
 def compute_scbi_v02(detail_bands: list[dict] | None, low_frequency: dict | None, *, fullband_silent: bool) -> dict | None:
-    """Current score. ``None`` when the file is silent or the LF slices were not measured."""
+    """SCBI 0.2. ``None`` when the file is silent or the LF slices were not measured."""
     if fullband_silent or not low_frequency:
         return None
     character, components = _bass_character(low_frequency)

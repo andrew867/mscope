@@ -138,10 +138,23 @@ def metrics_from_sums(sums: dict, *, silence_amplitude: float, clip_threshold: f
 class BandLevelTracker:
     """Streaming Butterworth levels for every distinct band edge."""
 
-    def __init__(self, sample_rate: int, bands, silence_amplitude: float, clip_threshold: float) -> None:
+    def __init__(
+        self,
+        sample_rate: int,
+        bands,
+        silence_amplitude: float,
+        clip_threshold: float,
+        *,
+        hop_frames: int = 0,
+    ) -> None:
         self.sample_rate = int(sample_rate)
         self.silence_amplitude = float(silence_amplitude)
         self.clip_threshold = float(clip_threshold)
+        self.hop_frames = max(0, int(hop_frames))
+        self.completed_hops: list[tuple[np.ndarray, np.ndarray, dict]] = []
+        self._rem_l = np.zeros(0, dtype=np.float64)
+        self._rem_r = np.zeros(0, dtype=np.float64)
+        self._rem_f: dict[tuple[float, float], tuple[np.ndarray, np.ndarray] | None] = {}
         self._groups: dict[tuple[float, float], dict] = {}
         for band in bands:
             key = edge_key(band.low_hz, band.high_hz)
@@ -166,22 +179,77 @@ class BandLevelTracker:
         left = np.ascontiguousarray(left, dtype=np.float64)
         right = np.ascontiguousarray(right, dtype=np.float64)
         stats: dict[tuple[float, float], dict] = {}
+        filtered: dict[tuple[float, float], tuple[np.ndarray, np.ndarray] | None] = {}
         for key, group in self._groups.items():
             sos = group["sos"]
             if sos is None:
                 group["energy"].advance_silence(count)
                 stats[key] = _empty_block(count)
+                filtered[key] = None
                 continue
             filtered_l, group["zi_l"] = sosfilt(sos, left, zi=group["zi_l"])
             filtered_r, group["zi_r"] = sosfilt(sos, right, zi=group["zi_r"])
             group["energy"].push(filtered_l, filtered_r)
             stats[key] = block_stats(filtered_l, filtered_r)
+            filtered[key] = (filtered_l, filtered_r)
+        self._emit_hops(left, right, filtered)
         return stats
 
     def reset(self) -> None:
         for key, group in self._groups.items():
             self._groups[key] = self._new_group(key[0], key[1])
             del group
+        self._rem_l = np.zeros(0, dtype=np.float64)
+        self._rem_r = np.zeros(0, dtype=np.float64)
+        self._rem_f = {}
+        self.completed_hops = []
+
+    def _emit_hops(
+        self,
+        raw_l: np.ndarray,
+        raw_r: np.ndarray,
+        filtered: dict[tuple[float, float], tuple[np.ndarray, np.ndarray] | None],
+    ) -> None:
+        """Slice the block that was just filtered. This does not filter again."""
+        hop = self.hop_frames
+        if hop <= 0:
+            self.completed_hops = []
+            return
+        raw_l = raw_l if self._rem_l.size == 0 else np.concatenate([self._rem_l, raw_l])
+        raw_r = raw_r if self._rem_r.size == 0 else np.concatenate([self._rem_r, raw_r])
+        streams: dict[tuple[float, float], tuple[np.ndarray, np.ndarray] | None] = {}
+        for key, pair in filtered.items():
+            previous = self._rem_f.get(key)
+            if pair is None:
+                streams[key] = None
+                continue
+            if previous is None or previous[0].size == 0:
+                streams[key] = pair
+            else:
+                streams[key] = (np.concatenate([previous[0], pair[0]]), np.concatenate([previous[1], pair[1]]))
+        total = int(raw_l.shape[0])
+        count = total // hop
+        hops = []
+        for index in range(count):
+            start = index * hop
+            stop = start + hop
+            edges = {}
+            for key, pair in streams.items():
+                edges[key] = _empty_block(hop) if pair is None else block_stats(pair[0][start:stop], pair[1][start:stop])
+            hops.append((raw_l[start:stop].copy(), raw_r[start:stop].copy(), edges))
+        rest = count * hop
+        self._rem_l = np.array(raw_l[rest:], dtype=np.float64, copy=True)
+        self._rem_r = np.array(raw_r[rest:], dtype=np.float64, copy=True)
+        self._rem_f = {}
+        for key, pair in streams.items():
+            if pair is None:
+                self._rem_f[key] = None
+            else:
+                self._rem_f[key] = (
+                    np.array(pair[0][rest:], dtype=np.float64, copy=True),
+                    np.array(pair[1][rest:], dtype=np.float64, copy=True),
+                )
+        self.completed_hops = hops
 
     def report(self, fullband_stereo_rms_dbfs: float | None) -> dict[tuple[float, float], dict]:
         return {

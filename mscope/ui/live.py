@@ -47,6 +47,8 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
         "flags": report.get("flags") or [],
         "experimental": report.get("experimental_mono_translation_index"),
         "scbi": _scbi_score(report.get("scbi")),
+        "scbi_warming": bool((report.get("scbi") or {}).get("warming")) if isinstance(report.get("scbi"), dict) else False,
+        "scbi_temporal": report.get("scbi_temporal"),
         "low_frequency": low_frequency_display(report.get("low_frequency")),
         "overruns": source.get("overruns") or 0,
     }
@@ -136,12 +138,13 @@ def _level_parts(state: dict, *, compact: bool, mark_experimental: bool) -> list
     value = index.get("value") if isinstance(index, dict) else None
     mti = "—" if value is None else f"{float(value):.2f}"
     score = _scbi_score(state.get("scbi"))
+    warming = " ~" if state.get("scbi_warming") and score is not None else ""
     if score is None:
         scbi = "—"
     elif mark_experimental:
-        scbi = f"{score:.1f} EXP"
+        scbi = f"{score:.1f} EXP{warming}"
     else:
-        scbi = f"{score:.1f}"
+        scbi = f"{score:.1f}{warming}"
     rows = [
         ("L", plain_number(state.get("left_rms_dbfs"), 1)),
         ("R", plain_number(state.get("right_rms_dbfs"), 1)),
@@ -174,14 +177,21 @@ class _LowFrequencyLine:
     def __rich_console__(self, console, options):
         block = self.state.get("low_frequency") or {}
         bands = block.get("bands") or {}
+        temporal = self.state.get("scbi_temporal") or {}
         share = block.get("deep_sub_share")
         share_text = "—" if share is None else f"{100.0 * float(share):.0f}%"
+        occupancy = temporal.get("bass_occupancy")
+        occupancy_text = "—" if occupancy is None else f"{100.0 * float(occupancy):.0f}%"
+        pulse = temporal.get("lf_pulse_contrast_db")
+        pulse_text = "—" if pulse is None else f"{float(pulse):.1f}dB"
         text = "  ".join(
             (
                 f"SUB 20-40 {_db(bands.get('20-40'))}",
                 f"40-60 {_db(bands.get('40-60'))}",
                 f"60-80 {_db(bands.get('60-80'))}",
                 f"SHARE {share_text}",
+                f"OCC {occupancy_text}",
+                f"PULSE {pulse_text}",
             )
         )
         yield Text(text, no_wrap=True, overflow="ellipsis")

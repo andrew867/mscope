@@ -13,7 +13,8 @@ import numpy as np
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
 from mscope.buildinfo import build_info
 from mscope.analysis.flags import evaluate_flags
-from mscope.analysis.scbi import compute_scbi_v02, scbi_legacy
+from mscope.analysis.scbi import HOP_SECONDS, scbi_legacy
+from mscope.analysis.temporal import BassTemporal
 from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
@@ -46,15 +47,21 @@ class StreamingAnalyzer:
         self.last_level_hop: dict = {}
         # The rolling live view passes track_levels=False. It reuses hop sums from
         # the session analyzer instead of filtering the whole window again.
+        hop_frames = max(1, int(round(HOP_SECONDS * self.sample_rate)))
+        silence = db_to_amplitude(config.silence_dbfs)
         self.levels = (
             BandLevelTracker(
                 self.sample_rate,
                 _level_bands(config),
-                db_to_amplitude(config.silence_dbfs),
+                silence,
                 config.clip_threshold,
+                hop_frames=hop_frames,
             )
             if track_levels
             else None
+        )
+        self.temporal = (
+            BassTemporal(self.sample_rate, hop_frames, silence, config.clip_threshold) if track_levels else None
         )
         self.welch = WelchAccumulator(
             self.sample_rate,
@@ -79,6 +86,10 @@ class StreamingAnalyzer:
             raise ValueError("Left and right must have the same number of samples")
         self.energy.push(left, right)
         self.last_level_hop = {} if self.levels is None else self.levels.push(left, right)
+        if self.temporal is not None and self.levels is not None:
+            for raw_left, raw_right, edges in self.levels.completed_hops:
+                self.temporal.observe(raw_left, raw_right, edges)
+            self.levels.completed_hops = []
         self.welch.push(left, right)
         self._correlation.push(left, right, _correlation_record)
         self._short_correlation.push(left, right, _correlation_record)
@@ -233,12 +244,11 @@ class StreamingAnalyzer:
             "phase": phase,
             "experimental_mono_translation_index": index,
             "low_frequency": low_frequency,
-            "scbi": None
-            if self.levels is None
-            else compute_scbi_v02(detail, low_frequency, fullband_silent=bool(metrics["silent"])),
+            "scbi": None if self.temporal is None else self.temporal.file_score(),
             "scbi_legacy": None
             if self.levels is None
-            else scbi_legacy(detail, fullband_silent=bool(metrics["silent"])),
+            else scbi_legacy(detail, low_frequency, fullband_silent=bool(metrics["silent"])),
+            "scbi_temporal": None if self.temporal is None else self.temporal.file_temporal(),
             "timeline": timeline,
             "flags": flags,
             "warnings": [flag for flag in flags if flag["severity"] == "warning"],

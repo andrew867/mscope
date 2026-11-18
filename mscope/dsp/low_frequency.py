@@ -10,6 +10,7 @@ an average of decibel values, and it is not a second filter over 20-60 Hz.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from mscope.dsp.energy import SILENCE_ENERGY
@@ -100,6 +101,12 @@ def low_frequency_report(
         "deep_sub_vs_upper_bass_db": None if negligible else ratio_db(deep, upper),
         "deep_sub_share": 0.0 if negligible else _share(deep, total),
         "sub_120_share": 0.0 if negligible else _share(broad, total),
+        "deepest_sub_relative_db": None if negligible else finite(indexed["20-40"].get("relative_band_level_db")),
+        "deepest_sub_share": 0.0 if negligible else _share(_band_energy(indexed["20-40"]), broad),
+        "deepest_sub_vs_sub_db": None
+        if negligible
+        else ratio_db(_band_energy(indexed["20-40"]), _band_energy(indexed["40-60"])),
+        "lf_centroid_hz": None if negligible else _centroid(indexed),
         "deep_sub_density_vs_upper_bass_db": None if negligible else _density_ratio(deep, 40.0, upper, 130.0),
         "mid_fraction_20_60": None if negligible else _mid_fraction([indexed["20-40"], indexed["40-60"]]),
         "mid_fraction_20_120": None
@@ -155,6 +162,10 @@ def low_frequency_compact(report: dict | None) -> dict | None:
         "sub_120_share": report.get("sub_120_share"),
         "deep_sub_vs_upper_bass_db": report.get("deep_sub_vs_upper_bass_db"),
         "deep_sub_density_vs_upper_bass_db": report.get("deep_sub_density_vs_upper_bass_db"),
+        "deepest_sub_relative_db": report.get("deepest_sub_relative_db"),
+        "deepest_sub_share": report.get("deepest_sub_share"),
+        "deepest_sub_vs_sub_db": report.get("deepest_sub_vs_sub_db"),
+        "lf_centroid_hz": report.get("lf_centroid_hz"),
     }
 
 
@@ -182,6 +193,34 @@ def _find(bands: list[dict], low_hz: float, high_hz: float) -> dict | None:
         if abs(low - low_hz) <= 1e-3 and abs(high - high_hz) <= 1e-3:
             return band
     return None
+
+
+def _band_energy(band: dict) -> float | None:
+    if "stereo_energy" not in band:
+        return None
+    value = finite(band.get("stereo_energy"))
+    if value is None or value < 0.0:
+        return None
+    return value
+
+
+def _centroid(bands: dict[str, dict]) -> float | None:
+    """Energy-weighted geometric center of 20-120 Hz. A diagnostic, not a threshold."""
+    numerator = 0.0
+    denominator = 0.0
+    for label in ("20-40", "40-60", "60-80", "80-120"):
+        band = bands[label]
+        energy = _band_energy(band)
+        low = finite(band.get("low_hz"))
+        high = finite(band.get("high_hz"))
+        if energy is None or low is None or high is None or high <= low:
+            return None
+        center = math.sqrt(low * high) if low > 0.0 else 0.5 * (low + high)
+        numerator += energy * center
+        denominator += energy
+    if denominator <= SILENCE_ENERGY:
+        return None
+    return numerator / denominator
 
 
 def _sum_energy(bands: list[dict]) -> float | None:

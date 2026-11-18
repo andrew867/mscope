@@ -119,7 +119,7 @@ class IntervalMeter:
             "bands": bands,
             "low_frequency": low_frequency,
             "scbi": compute_scbi_v02(bands, low_frequency, fullband_silent=silent),
-            "scbi_legacy": scbi_legacy(bands, fullband_silent=silent),
+            "scbi_legacy": scbi_legacy(bands, low_frequency, fullband_silent=silent),
         }
         self._pending = 0
         self._reset()

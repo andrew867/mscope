@@ -131,7 +131,7 @@ Formula version `0.1.0` mixes bass, core, and presence retention with penalties 
 
 SCBI is an experimental 0-100 index. A high value means substantial deep or low bass that is also spatially stable and strongly represented in the mono sum. It is not a standardized audio metric and it is not an overall rating of mix quality.
 
-New files are scored with SCBI `0.2.0`. A report that already says `SCBI version 0.1.0` keeps that score. The analyzer does not reopen it and apply the newer formula. The two versions are never averaged together.
+New files are scored with SCBI `0.3.0`. A report that already says `0.1.0` or `0.2.0` keeps that score. The analyzer does not reopen it. The versions are never averaged together.
 
 SCBI `0.1.0` answered the spatial question once a track crossed a fairly easy presence ceiling on the existing `20–80 Hz` and `80–250 Hz` bands:
 
@@ -182,23 +182,61 @@ bass_character =
 SCBI = clamp(100 * bass_character * spatial, 0, 100)
 ```
 
-The floors and ceilings live in `CHARACTER_ANCHORS` in `mscope/analysis/scbi.py`. They are provisional, taken from synthetic controls, and a change requires a new SCBI version. Deep sub has to matter, and a record is not required to contain extreme energy below 30 Hz.
+`0.2.0` floors and ceilings live in `CHARACTER_ANCHORS`. That formula stays fixed.
 
-During calibration, a new file report also stores `scbi_legacy` with the `0.1.0` score and `"role": "legacy"`. The current score is `scbi`. The live screen and the ordinary JSONL line show only `0.2.0`. `session.json` stores the `0.2.0` constants once.
+SCBI `0.3.0` answers three questions at once: the bass is deep enough, it persists through the active programme, and it is spatially stable.
 
-Silence in the full-band measurement makes SCBI null. A real program whose bass character is zero scores 0. Wide content above the bass bands does not reduce the score. Uniform gain does not move it.
+```text
+deepest_sub_relative_db = relative level of 20–40 Hz
+deepest_sub_share       = E_20_40 / E_20_120
+deepest_sub_vs_sub_db   = 10 log10(E_20_40 / E_40_60)
+lf_centroid_hz          = energy-weighted geometric center of 20–120 Hz
+```
 
-The live screen shows `SCBI 72.4 EXP` on the levels line, after MTI. A terminal at least 100 columns wide also keeps one diagnostic line under it, for example `SUB 20-40 -31.2  40-60 -18.4  60-80 -14.7  SHARE 27%`. A narrower terminal omits that line. The line is reserved whenever the terminal is wide, so a flag does not change the panel height. Timeline windows still do not include SCBI or these absolute levels.
+`20–40 Hz` has its own smoothstep term. It is not mandatory: a strong 45–55 Hz bass can still score. The provisional spectral weights are `0.30`, `0.20`, `0.25`, `0.15`, and `0.10` for deep-sub, deepest-sub, low-bass, deep-sub share, and broad low-frequency presence.
 
-Batch summaries keep one distribution per SCBI version. A report with no score is counted in `reports_without_scbi`. A score with no version is counted in `reports_unversioned` and is not placed in either distribution.
+Each active 100 ms hop stores a spectral bass-character value. Full-band RMS at or above `-60 dBFS` is programme, with a 3 dB hysteresis before a drop counts as pause. Pause does not append a zero and does not age the history. Vocals without bass do append a low value, so the score declines through that passage instead of snapping to zero. The default history is 15 seconds of active programme. Under 3 seconds the score is null and marked warming. From 3 to 15 seconds the score is shown with a trailing `~`.
 
-To compare labeled files that are not in this tree:
+```text
+temporal_persistence =
+      0.35 * median(frame character)
+    + 0.25 * p25(frame character)
+    + 0.25 * occupancy_score
+    + 0.15 * strong_occupancy_score
+SCBI = clamp(100 * spectral_character * temporal_persistence * spatial, 0, 100)
+```
+
+Occupancy is the fraction of active hops whose frame character is at least `0.50`, and strong occupancy uses `0.65`. The occupancy map runs from `0.40` to `0.85`. A pure sub tone reaches a frame character near `0.70`, and the low-frequency filters ring into neighboring hops, so a lower strong threshold and a higher occupancy floor keep a short pulse from looking persistent. A file's reported score is the median of the valid rolling windows. The report also stores the window distribution, including the share of windows above 50, 70, 80, and 90. Pulse contrast is `p90` minus the median of hop `20–120 Hz` energy, converted to decibels after the percentile, and it stays a diagnostic.
+
+During calibration, `scbi_legacy` stores the `0.2.0` score with `"role": "legacy"`. The current score is `scbi`. The live screen and the ordinary JSONL line show only `0.3.0`. `session.json` stores the `0.3.0` constants once. The calibration tool can still calculate `0.1.0` for comparison.
+
+Silence in the full-band measurement makes SCBI null. Wide content above the bass bands does not reduce the score. Uniform gain does not move it.
+
+The live screen shows `SCBI 63.4 EXP` on the levels line, or `SCBI 71.2 EXP ~` while the history is still filling. A terminal at least 100 columns wide also keeps one diagnostic line under it, for example `SUB 20-40 -18.2  40-60 -6.1  60-80 -7.4  SHARE 31%  OCC 58%  PULSE 7.2dB`. A narrower terminal omits that line. The line is reserved whenever the terminal is wide, so a flag does not change the panel height. Timeline windows still do not include SCBI or these absolute levels.
+
+Batch summaries keep one distribution per SCBI version. A report with no score is counted in `reports_without_scbi`. A score with no version is counted in `reports_unversioned` and is not placed in any version.
+
+To compare labeled files that are not in this tree, write a manifest of local paths and run:
 
 ```text
 python tools/scbi_calibrate.py calibration.json --output scbi-calibration
 ```
 
-The manifest lists local paths, a label, and a class such as `positive` or `ordinary_bass`. The tool writes CSV and JSON. It does not invent a row when a path is missing.
+```json
+{
+  "tracks": [
+    {"path": "/audio/Housewife.flac", "label": "Housewife", "class": "positive"},
+    {"path": "/audio/Adela.flac", "label": "Adela", "class": "positive"},
+    {"path": "/audio/Jealous Type.flac", "label": "Jealous Type", "class": "positive"},
+    {"path": "/audio/Flower in a Hurricane.flac", "label": "Flower in a Hurricane", "class": "pulse_bass"},
+    {"path": "/audio/Sweet Talkin Woman.flac", "label": "Sweet Talkin' Woman", "class": "ordinary_bass"},
+    {"path": "/audio/Nice to Meet Ya.flac", "label": "Nice to Meet Ya", "class": "ordinary_bass"},
+    {"path": "/audio/I Knew You Were Trouble.flac", "label": "I Knew You Were Trouble", "class": "moderate_modern"}
+  ]
+}
+```
+
+The tool writes CSV and JSON for SCBI `0.1.0`, `0.2.0`, and `0.3.0`, including 5, 10, 15, 20, and 30 second integration windows. It does not invent a row when a path is missing. Replace the paths with the files on your machine. The class is a label for you. It does not change the score.
 
 ## Realtime path
 
@@ -210,7 +248,7 @@ capture callback → bounded ring buffer → DSP worker → snapshot → termina
 
 The callback only copies samples into the ring. FFT, levels, JSON, and Rich rendering run elsewhere. The display refreshes at 4–10 Hz and is not the analysis hop. The analysis hop is 100 ms. Instant correlation uses about 400 ms; the rolling figure uses about 3 seconds. `--duration` stops on analyzed audio time, quantized to that hop.
 
-The band table adds stereo RMS, stereo peak, and mono energy delta when the terminal is at least 88 columns. A narrower terminal keeps the compact Mid / Side / mono-retention / correlation table. One line under the table shows L, R, M, S, peak, crest, clips, `MTI`, and `SCBI`. The gaps widen on a wider terminal. At 100 columns or more, one low-frequency diagnostic line stays under that. The flag list keeps four rows, and the overrun line is always present, so the panel does not grow when a flag or a counter appears. Audio buffer overruns and dropped telemetry records are counted separately.
+The band table adds stereo RMS, stereo peak, and mono energy delta when the terminal is at least 88 columns. A narrower terminal keeps the compact Mid / Side / mono-retention / correlation table. One line under the table shows L, R, M, S, peak, crest, clips, `MTI`, and `SCBI`. The gaps widen on a wider terminal. At 100 columns or more, one low-frequency diagnostic line stays under that, including occupancy and pulse contrast. A warming SCBI keeps a trailing `~` on the levels line. The flag list keeps four rows, and the overrun line is always present, so the panel does not grow when a flag or a counter appears. Audio buffer overruns and dropped telemetry records are counted separately.
 
 Disk logging is off unless you ask for it. `--log-dir` starts one session folder. `--log-interval` defaults to 1 second. `--label` is free-form text for the session and is not a station lookup.
 

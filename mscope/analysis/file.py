@@ -29,6 +29,16 @@ class SampleAccountingError(RuntimeError):
 
 
 def analyze_file(path: str | Path, config: AnalysisConfig, relative_path: str | None = None) -> dict:
+    _engine, report = _analyze(path, config, relative_path)
+    return report
+
+
+def analyze_with_temporal(path: str | Path, config: AnalysisConfig, relative_path: str | None = None):
+    """Return the report and the hop history so a tool can rescore other windows."""
+    return _analyze(path, config, relative_path)
+
+
+def _analyze(path: str | Path, config: AnalysisConfig, relative_path: str | None):
     path = Path(path).resolve()
     reader = open_audio(path)
     try:
@@ -76,7 +86,7 @@ def analyze_file(path: str | Path, config: AnalysisConfig, relative_path: str | 
         reader.close()
     report["metadata"] = read_metadata(path)
     report["summary"] = _file_summary(report)
-    return report
+    return engine, report
 
 
 def header_frame_count_is_estimate(info: AudioInfo) -> bool:

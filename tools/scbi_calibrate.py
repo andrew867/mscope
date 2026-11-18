@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare low-frequency diagnostics and both SCBI scores on local files.
+"""Compare low-frequency diagnostics and SCBI 0.1, 0.2, and 0.3 on local files.
 
 This is a calibration aid. It is not a ranking and it does not judge a mix.
 It does not ship audio. Pass a manifest of paths that exist on this machine.
@@ -14,7 +14,10 @@ The manifest looks like this:
         {"path": "/audio/Housewife.flac", "label": "Housewife", "class": "positive"},
         {"path": "/audio/Adela.flac", "label": "Adela", "class": "positive"},
         {"path": "/audio/Jealous Type.flac", "label": "Jealous Type", "class": "positive"},
-        {"path": "/audio/Nice to Meet Ya.flac", "label": "Nice to Meet Ya", "class": "ordinary_bass"}
+        {"path": "/audio/Flower in a Hurricane.flac", "label": "Flower in a Hurricane", "class": "pulse_bass"},
+        {"path": "/audio/Sweet Talkin Woman.flac", "label": "Sweet Talkin' Woman", "class": "ordinary_bass"},
+        {"path": "/audio/Nice to Meet Ya.flac", "label": "Nice to Meet Ya", "class": "ordinary_bass"},
+        {"path": "/audio/I Knew You Were Trouble.flac", "label": "I Knew You Were Trouble", "class": "moderate_modern"}
       ]
     }
 
@@ -35,10 +38,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from mscope.analysis.file import analyze_file  # noqa: E402
+from mscope.analysis.file import analyze_with_temporal  # noqa: E402
+from mscope.analysis.scbi import CALIBRATION_WINDOWS_SECONDS, compute_scbi  # noqa: E402
 from mscope.models.config import AnalysisConfig  # noqa: E402
 
 SLICES = ("20-40", "40-60", "60-80", "80-120", "120-250")
+WINDOWS = CALIBRATION_WINDOWS_SECONDS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,8 +70,10 @@ def main(argv: list[str] | None = None) -> int:
     rows = [_measure(item, config) for item in tracks]
     payload = {
         "note": "Calibration diagnostic. Not a ranking and not a judgement of mix quality.",
-        "scbi_current": "0.2.0",
-        "scbi_legacy": "0.1.0",
+        "scbi_current": "0.3.0",
+        "scbi_legacy": "0.2.0",
+        "scbi_historical": "0.1.0",
+        "windows_seconds": list(WINDOWS),
         "tracks": rows,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -96,14 +103,14 @@ def _measure(item, config: AnalysisConfig) -> dict:
         row["error"] = "file not found"
         return row
     try:
-        report = analyze_file(audio, config)
+        engine, report = analyze_with_temporal(audio, config)
     except Exception as exc:  # a bad file is a calibration error, not a crash
         row["error"] = str(exc)
         return row
-    return {**row, **_fields(report)}
+    return {**row, **_fields(report, None if engine.temporal is None else engine.temporal)}
 
 
-def _fields(report: dict) -> dict:
+def _fields(report: dict, temporal) -> dict:
     analysis = report.get("analysis") or {}
     low = report.get("low_frequency") or {}
     bands = low.get("bands") or {}
@@ -122,6 +129,10 @@ def _fields(report: dict) -> dict:
         "deep_sub_share",
         "sub_120_share",
         "deep_sub_density_vs_upper_bass_db",
+        "deepest_sub_relative_db",
+        "deepest_sub_share",
+        "deepest_sub_vs_sub_db",
+        "lf_centroid_hz",
     ):
         fields[key] = low.get(key)
     fields["mid_20_80"] = (public.get("sub") or {}).get("mid_percent")
@@ -130,8 +141,51 @@ def _fields(report: dict) -> dict:
     fields["mid_fraction_20_120"] = low.get("mid_fraction_20_120")
     fields["lf_correlation"] = low.get("correlation")
     fields["lf_balance"] = low.get("balance")
-    fields["scbi_0_1"] = _score(report.get("scbi_legacy"))
-    fields["scbi_0_2"] = _score(report.get("scbi"))
+    detail = (report.get("bands") or {}).get("items") or []
+    legacy = compute_scbi(detail, fullband_silent=bool((report.get("analysis") or {}).get("silent")))
+    fields["scbi_0_1"] = _score(legacy)
+    fields["scbi_0_2"] = _score(report.get("scbi_legacy"))
+    fields["scbi_0_3"] = _score(report.get("scbi"))
+    programme = report.get("scbi_temporal") or {}
+    for key in (
+        "frame_character_mean",
+        "frame_character_p25",
+        "frame_character_median",
+        "frame_character_p75",
+        "frame_character_p90",
+        "bass_occupancy",
+        "strong_bass_occupancy",
+        "median_bass_run_seconds",
+        "p75_bass_run_seconds",
+        "longest_bass_run_seconds",
+        "lf_pulse_contrast_db",
+    ):
+        fields[key] = programme.get(key)
+    windows = {}
+    if temporal is not None:
+        for seconds in WINDOWS:
+            summary = temporal.distribution(seconds)
+            rolling = summary.get("rolling") or {}
+            windows[str(int(seconds))] = {
+                "score": summary.get("score"),
+                "mean": rolling.get("mean"),
+                "p25": rolling.get("p25"),
+                "median": rolling.get("median"),
+                "p75": rolling.get("p75"),
+                "p90": rolling.get("p90"),
+                "p95": rolling.get("p95"),
+                "max": rolling.get("max"),
+                "percent_above_50": rolling.get("percent_above_50"),
+                "percent_above_70": rolling.get("percent_above_70"),
+                "percent_above_80": rolling.get("percent_above_80"),
+                "percent_above_90": rolling.get("percent_above_90"),
+            }
+            prefix = f"w{int(seconds)}"
+            fields[f"{prefix}_median"] = rolling.get("median")
+            fields[f"{prefix}_p90"] = rolling.get("p90")
+            fields[f"{prefix}_max"] = rolling.get("max")
+            fields[f"{prefix}_above_80"] = rolling.get("percent_above_80")
+    fields["windows"] = windows
     return fields
 
 
@@ -163,8 +217,29 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
         "mid_fraction_20_120",
         "lf_correlation",
         "lf_balance",
+        "deepest_sub_relative_db",
+        "deepest_sub_share",
+        "deepest_sub_vs_sub_db",
+        "lf_centroid_hz",
+        "frame_character_mean",
+        "frame_character_p25",
+        "frame_character_median",
+        "frame_character_p75",
+        "frame_character_p90",
+        "bass_occupancy",
+        "strong_bass_occupancy",
+        "median_bass_run_seconds",
+        "p75_bass_run_seconds",
+        "longest_bass_run_seconds",
+        "lf_pulse_contrast_db",
         "scbi_0_1",
         "scbi_0_2",
+        "scbi_0_3",
+        *(
+            item
+            for seconds in WINDOWS
+            for item in (f"w{int(seconds)}_median", f"w{int(seconds)}_p90", f"w{int(seconds)}_max", f"w{int(seconds)}_above_80")
+        ),
     ]
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=keys, extrasaction="ignore")
