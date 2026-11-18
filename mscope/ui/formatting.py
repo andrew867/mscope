@@ -124,6 +124,8 @@ def plain_report(report: dict) -> str:
         f"stereo_peak_dbfs: {num(analysis.get('stereo_peak_dbfs'))}",
         f"mono_energy_delta_db: {num(analysis.get('mono_energy_delta_db'))}",
         f"scbi: {_scbi_plain(report.get('scbi'))}",
+        f"scbi_legacy: {_scbi_plain(report.get('scbi_legacy'))}",
+        f"deep_sub_share: {_share_plain(report.get('low_frequency'))}",
         f"sample_peak_dbfs: {num(analysis.get('sample_peak_dbfs'))}",
         f"clip_count: {analysis.get('clip_count')}",
         f"silence_percent: {num(analysis.get('silence_percent'))}",
@@ -149,9 +151,21 @@ def plain_report(report: dict) -> str:
 
 
 def _scbi_plain(value) -> str:
-    if isinstance(value, dict):
-        value = value.get("score")
-    return num(value, 1)
+    if not isinstance(value, dict):
+        return num(value, 1)
+    score = num(value.get("score"), 1)
+    version = value.get("version")
+    role = value.get("role")
+    if version and role:
+        return f"{score} ({version}, {role})"
+    if version:
+        return f"{score} ({version})"
+    return score
+
+
+def _share_plain(value) -> str:
+    share = None if not isinstance(value, dict) else value.get("deep_sub_share")
+    return "null" if share is None else f"{float(share):.3f}"
 
 
 def _recording_line(block: dict) -> str:

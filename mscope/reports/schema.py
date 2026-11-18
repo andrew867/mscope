@@ -124,7 +124,15 @@ REPORT_SCHEMA = {
         },
         "scbi": {
             "type": ["object", "null"],
-            "description": "experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0.",
+            "description": "Current experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0. New reports use SCBI 0.2.0.",
+        },
+        "scbi_legacy": {
+            "type": ["object", "null"],
+            "description": "SCBI 0.1.0 kept beside SCBI 0.2.0 for calibration. Not the current score.",
+        },
+        "low_frequency": {
+            "type": ["object", "null"],
+            "description": "Diagnostic 20-250 Hz measurements. Optional. Not part of the configuration hash.",
         },
         "metadata": {
             "type": "object",
@@ -192,7 +200,7 @@ SUMMARY_SCHEMA = {
         "statistics": {"type": "object"},
         "scbi_summary": {
             "type": "object",
-            "description": "experimental SCBI over reports that include a score. Reports without SCBI are counted and omitted from the distribution.",
+            "description": "experimental SCBI grouped by score version. Versions are never pooled. Reports without SCBI are counted separately.",
         },
         "rankings": {"type": "object"},
         "failures": {"type": "array"},

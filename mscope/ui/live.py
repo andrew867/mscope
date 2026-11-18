@@ -10,11 +10,14 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from mscope.dsp.low_frequency import low_frequency_display
 from mscope.ui.formatting import bar, clock, plain_number
 from mscope.ui.tables import band_table
 
 # Flag rows stay reserved so a new warning cannot resize the panel.
 FLAG_ROWS = 4
+# The low-frequency line is reserved on wide terminals and absent on narrow ones.
+LF_LINE_MIN_WIDTH = 100
 
 
 def display_from_report(report: dict, *, header: str, elapsed: float | None = None, status: str = "FILE") -> dict:
@@ -44,6 +47,7 @@ def display_from_report(report: dict, *, header: str, elapsed: float | None = No
         "flags": report.get("flags") or [],
         "experimental": report.get("experimental_mono_translation_index"),
         "scbi": _scbi_score(report.get("scbi")),
+        "low_frequency": low_frequency_display(report.get("low_frequency")),
         "overruns": source.get("overruns") or 0,
     }
 
@@ -85,7 +89,11 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     bands = band_table(state.get("bands") or [], width=columns)
     notes = _notes(state.get("flags") or [])
     counters = _counters(state)
-    return Panel(Group(header, body, bands, _LevelsLine(state), notes, counters), title="MSCOPE", border_style="white")
+    rows: list[RenderableType] = [header, body, bands, _LevelsLine(state)]
+    if columns >= LF_LINE_MIN_WIDTH:
+        rows.append(_LowFrequencyLine(state))
+    rows.extend((notes, counters))
+    return Panel(Group(*rows), title="MSCOPE", border_style="white")
 
 
 def render_text(state: dict, width: int = 100) -> str:
@@ -155,6 +163,35 @@ def _fit_gap(parts: list[str], inner: int) -> int | None:
         if base + slots * gap <= inner:
             return gap
     return None
+
+
+class _LowFrequencyLine:
+    """One reserved diagnostic row. Narrow terminals omit the row entirely."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __rich_console__(self, console, options):
+        block = self.state.get("low_frequency") or {}
+        bands = block.get("bands") or {}
+        share = block.get("deep_sub_share")
+        share_text = "—" if share is None else f"{100.0 * float(share):.0f}%"
+        text = "  ".join(
+            (
+                f"SUB 20-40 {_db(bands.get('20-40'))}",
+                f"40-60 {_db(bands.get('40-60'))}",
+                f"60-80 {_db(bands.get('60-80'))}",
+                f"SHARE {share_text}",
+            )
+        )
+        yield Text(text, no_wrap=True, overflow="ellipsis")
+
+
+def _db(band) -> str:
+    value = None if not isinstance(band, dict) else band.get("relative_band_level_db")
+    if value is None:
+        return "—"
+    return f"{float(value):.1f}"
 
 
 def _scbi_score(value) -> float | None:

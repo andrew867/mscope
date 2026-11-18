@@ -197,6 +197,7 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
         "integrated_lufs": lufs.get("integrated_lufs"),
         "experimental_index": index.get("value") if isinstance(index, dict) else None,
         "scbi": _scbi_score(report.get("scbi")),
+        "scbi_version": _scbi_version(report.get("scbi")),
         "build": report.get("build"),
         "warnings": [item.get("code") for item in report.get("warnings") or []],
         "root": None if root is None else str(root),
@@ -204,53 +205,64 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
 
 
 def scbi_summary(rows: list[dict]) -> dict:
-    """Aggregate experimental SCBI. Missing scores stay out of the distribution."""
-    scores: list[float] = []
+    """Aggregate experimental SCBI separately for each score version.
+
+    A 0.1.0 score and a 0.2.0 score never enter the same distribution. A score
+    with no version is counted and left out of every distribution.
+    """
+    grouped: dict[str, list[float]] = {}
     missing = 0
+    unversioned = 0
     for row in rows:
-        number = finite(row.get("scbi"))
-        if number is None:
+        score, version = _scbi_entry(row)
+        if score is None:
             missing += 1
             continue
-        scores.append(number)
-    present = len(scores)
-    total = present + missing
-    coverage = None if total == 0 else 100.0 * present / total
-    if not scores:
-        stats = {
-            "mean": None,
-            "median": None,
-            "p10": None,
-            "p25": None,
-            "p75": None,
-            "p90": None,
-            "min": None,
-            "max": None,
-        }
-    else:
-        array = np.asarray(scores, dtype=np.float64)
-        stats = {
-            "mean": float(np.mean(array)),
-            "median": float(np.median(array)),
-            "p10": float(np.percentile(array, 10)),
-            "p25": float(np.percentile(array, 25)),
-            "p75": float(np.percentile(array, 75)),
-            "p90": float(np.percentile(array, 90)),
-            "min": float(np.min(array)),
-            "max": float(np.max(array)),
-        }
+        if version is None:
+            unversioned += 1
+            continue
+        grouped.setdefault(version, []).append(score)
     return {
-        "reports_with_scbi": present,
+        "versions": {version: _version_stats(grouped[version]) for version in sorted(grouped)},
         "reports_without_scbi": missing,
-        "coverage_percent": coverage,
-        **stats,
+        "reports_unversioned": unversioned,
     }
 
 
+def _version_stats(scores: list[float]) -> dict:
+    array = np.asarray(scores, dtype=np.float64)
+    return {
+        "reports": len(scores),
+        "mean": float(np.mean(array)),
+        "median": float(np.median(array)),
+        "p10": float(np.percentile(array, 10)),
+        "p25": float(np.percentile(array, 25)),
+        "p75": float(np.percentile(array, 75)),
+        "p90": float(np.percentile(array, 90)),
+        "min": float(np.min(array)),
+        "max": float(np.max(array)),
+    }
+
+
+def _scbi_entry(row: dict) -> tuple[float | None, str | None]:
+    raw = row.get("scbi")
+    version = row.get("scbi_version")
+    if isinstance(raw, dict):
+        version = version or raw.get("version")
+        raw = raw.get("score")
+    if version is not None:
+        version = str(version).strip() or None
+    return finite(raw), version
+
+
 def _scbi_score(value) -> float | None:
-    if isinstance(value, dict):
-        value = value.get("score")
-    return finite(value)
+    score, _version = _scbi_entry({"scbi": value})
+    return score
+
+
+def _scbi_version(value) -> str | None:
+    _score, version = _scbi_entry({"scbi": value})
+    return version
 
 
 def _identity(row: dict) -> dict:

@@ -11,13 +11,37 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mscope.dsp.energy import SILENCE_ENERGY
+from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS
 from mscope.dsp.numbers import clamp, finite
 
 SCBI_VERSION = "0.1.0"
-# Changing a value below changes scores. Bump SCBI_VERSION in the same edit.
+SCBI_V02_VERSION = "0.2.0"
+# Changing a value below changes scores. Bump the SCBI version that uses it.
 BALANCE_MODIFIER = 0.25
 PHASE_MODIFIER = 0.25
 ENERGY_EPSILON = 1e-12
+# File reports keep a 0.1 score beside 0.2 during calibration. Set this false
+# to stop the extra calculation after the anchors settle.
+INCLUDE_SCBI_LEGACY = True
+
+# Provisional SCBI 0.2 anchors. A change here requires SCBI_V02_VERSION to move.
+# These are synthetic controls, not measurements of any released recording.
+# A centered 30-50 Hz tone puts 20-60 Hz within about 1 dB of the full-band RMS.
+# A centered 70 Hz tone leaves 20-60 Hz about 20 dB down, which is the filter
+# skirt rather than deep sub. The deep-sub floor sits just below that skirt.
+# Re-tune with tools/scbi_calibrate.py once the labeled files are available.
+CHARACTER_WEIGHTS = {
+    "deep_sub_presence": 0.40,
+    "low_bass_presence": 0.30,
+    "deep_sub_share_score": 0.20,
+    "broad_lf_presence": 0.10,
+}
+CHARACTER_ANCHORS = {
+    "deep_sub_relative_db": (-22.0, -6.0),
+    "low_bass_relative_db": (-30.0, -8.0),
+    "deep_sub_share": (0.05, 0.45),
+    "broad_lf_relative_db": (-28.0, -6.0),
+}
 
 
 @dataclass(frozen=True)
@@ -60,11 +84,108 @@ def scbi_compact(result: dict | None) -> dict | None:
     """Live record. Calibration stays in the session file."""
     if not result:
         return None
+    if result.get("version") == SCBI_V02_VERSION:
+        return {
+            "version": result["version"],
+            "score": result["score"],
+            "bass_character": result.get("bass_character"),
+            "spatial_stability": result.get("spatial_stability"),
+        }
     return {
         "version": result["version"],
         "score": result["score"],
         "presence": result["presence"],
         "spatial_stability": result["spatial_stability"],
+    }
+
+
+def scbi_v02_metadata() -> dict:
+    """SCBI 0.2 calibration stored once per report or live session."""
+    return {
+        "version": SCBI_V02_VERSION,
+        "experimental": True,
+        "provisional": True,
+        "legacy_version": SCBI_VERSION,
+        "diagnostic_bands_hz": {band.name: [band.low_hz, band.high_hz] for band in LF_DIAGNOSTIC_BANDS},
+        "aggregates_hz": {
+            "deep_sub": [20.0, 60.0],
+            "low_bass": [60.0, 120.0],
+            "upper_bass": [120.0, 250.0],
+            "broad_lf": [20.0, 120.0],
+            "low_frequency": [20.0, 250.0],
+        },
+        "character_weights": dict(CHARACTER_WEIGHTS),
+        "anchors": {name: [anchor[0], anchor[1]] for name, anchor in CHARACTER_ANCHORS.items()},
+        "spatial_bands_hz": {band.key: [band.low_hz, band.high_hz] for band in SCBI_BANDS},
+        "spatial_weights": {band.key: band.weight for band in SCBI_BANDS},
+        "balance_modifier": BALANCE_MODIFIER,
+        "phase_modifier": PHASE_MODIFIER,
+        "presence": "smoothstep",
+    }
+
+
+def scbi_legacy(bands: list[dict] | None, *, fullband_silent: bool) -> dict | None:
+    """SCBI 0.1 beside the current score. Remove this after calibration."""
+    if not INCLUDE_SCBI_LEGACY:
+        return None
+    result = compute_scbi(bands, fullband_silent=fullband_silent)
+    if result is None:
+        return None
+    return {**result, "role": "legacy"}
+
+
+def compute_scbi_v02(detail_bands: list[dict] | None, low_frequency: dict | None, *, fullband_silent: bool) -> dict | None:
+    """Current score. ``None`` when the file is silent or the LF slices were not measured."""
+    if fullband_silent or not low_frequency:
+        return None
+    character, components = _bass_character(low_frequency)
+    if character is None:
+        return None
+    spatial = spatial_stability_from_bands(detail_bands)
+    stability = None if spatial is None else spatial["spatial_stability"]
+    if character <= 0.0:
+        score = 0.0
+    elif stability is None:
+        return None
+    else:
+        score = clamp(100.0 * character * stability, 0.0, 100.0)
+        if score is None:
+            return None
+    return {
+        "version": SCBI_V02_VERSION,
+        "experimental": True,
+        "score": score,
+        "bass_character": character,
+        "spatial_stability": stability,
+        "center": None if spatial is None else spatial["center"],
+        "balance": None if spatial is None else spatial["balance"],
+        "phase": None if spatial is None else spatial["phase"],
+        **components,
+        "calibration": scbi_v02_metadata(),
+    }
+
+
+def spatial_stability_from_bands(bands: list[dict] | None) -> dict | None:
+    """The SCBI 0.1 spatial term, read from the 20-80 Hz and 80-250 Hz bands."""
+    if not bands:
+        return None
+    measured: list[tuple[ScbiBand, dict]] = []
+    for spec in SCBI_BANDS:
+        band = _find_band(bands, spec.low_hz, spec.high_hz)
+        if band is None:
+            return None
+        measured.append((spec, _components(band, spec)))
+    center = _weighted([(spec.weight, parts["mid_fraction"]) for spec, parts in measured])
+    balance = _weighted([(spec.weight, parts["balance"]) for spec, parts in measured])
+    phase = _weighted([(spec.weight, parts["phase"]) for spec, parts in measured])
+    spatial = _spatial(center, balance, phase)
+    if spatial is None:
+        return None
+    return {
+        "center": center,
+        "balance": balance,
+        "phase": phase,
+        "spatial_stability": spatial,
     }
 
 
@@ -178,6 +299,36 @@ def _weighted(parts: list[tuple[float, float | None]]) -> float | None:
     if total <= 0.0:
         return None
     return sum(weight * value for weight, value in usable) / total
+
+
+def _bass_character(low_frequency: dict) -> tuple[float | None, dict]:
+    """Four provisional terms. None means a required diagnostic was not calculated."""
+    values = {
+        "deep_sub_presence": ("deep_sub_relative_db", "deep_sub_relative_db"),
+        "low_bass_presence": ("low_bass_relative_db", "low_bass_relative_db"),
+        "deep_sub_share_score": ("deep_sub_share", "deep_sub_share"),
+        "broad_lf_presence": ("broad_lf_relative_db", "broad_lf_relative_db"),
+    }
+    components: dict[str, float] = {}
+    for name, (value_key, anchor_key) in values.items():
+        if value_key not in low_frequency:
+            return None, {}
+        floor, ceiling = CHARACTER_ANCHORS[anchor_key]
+        components[name] = _smooth_presence(low_frequency.get(value_key), floor, ceiling)
+    character = sum(CHARACTER_WEIGHTS[name] * components[name] for name in CHARACTER_WEIGHTS)
+    return character, components
+
+
+def _smooth_presence(value, floor: float, ceiling: float) -> float:
+    """Missing energy scores 0. A value above the ceiling approaches 1 slowly."""
+    number = finite(value)
+    span = ceiling - floor
+    if number is None or span <= 0.0:
+        return 0.0
+    normalized = clamp((number - floor) / span, 0.0, 1.0)
+    if normalized is None:
+        return 0.0
+    return normalized * normalized * (3.0 - 2.0 * normalized)
 
 
 def _spatial(center: float | None, balance: float | None, phase: float | None) -> float | None:

@@ -154,47 +154,57 @@ def test_missing_band_or_silence_is_null_and_empty_bass_is_zero():
 def test_audio_fixtures_separate_centered_bass_from_the_other_cases():
     left, right = _program()
     centered = _mono(left)
-    score = centered["scbi"]["score"]
+    legacy = centered["scbi_legacy"]
+    score = legacy["score"]
+    assert legacy["version"] == "0.1.0"
+    assert legacy["role"] == "legacy"
     assert score > 70.0
-    sub = centered["scbi"]["bands"]["20-80"]
-    upper = centered["scbi"]["bands"]["80-250"]
+    sub = legacy["bands"]["20-80"]
+    upper = legacy["bands"]["80-250"]
     assert sub["presence"] > 0.5
     assert upper["presence"] > 0.5
-    assert centered["scbi"]["center"] > 0.9
-    assert centered["scbi"]["balance"] > 0.9
-    assert centered["scbi"]["phase"] > 0.9
+    assert legacy["center"] > 0.9
+    assert legacy["balance"] > 0.9
+    assert legacy["phase"] > 0.9
     assert sub["stereo_rms_dbfs"] is not None
+    assert centered["scbi"]["version"] == "0.2.0"
 
     quieter = _mono(left * 10 ** (-20.0 / 20.0))
     much_quieter = _mono(left * 10 ** (-60.0 / 20.0))
-    assert quieter["scbi"]["score"] == pytest.approx(score, abs=0.05)
-    assert much_quieter["scbi"]["score"] == pytest.approx(score, abs=0.5)
+    assert quieter["scbi"]["score"] == pytest.approx(centered["scbi"]["score"], abs=0.05)
+    assert much_quieter["scbi"]["score"] == pytest.approx(centered["scbi"]["score"], abs=0.5)
+    assert quieter["scbi_legacy"]["score"] == pytest.approx(score, abs=0.05)
     assert quieter["analysis"]["stereo_rms_dbfs"] == pytest.approx(centered["analysis"]["stereo_rms_dbfs"] - 20.0, abs=0.2)
 
     speech = _mono(sine(1000.0, 2.0, 0.3))
     assert speech["analysis"]["mid_percent"] == pytest.approx(100.0, abs=0.5)
     assert speech["analysis"]["correlation"] == pytest.approx(1.0, abs=1e-6)
-    assert speech["scbi"]["presence"] < 0.05
+    assert speech["scbi_legacy"]["presence"] < 0.05
+    assert speech["scbi_legacy"]["score"] < 5.0
     assert speech["scbi"]["score"] < 5.0
 
     hard_l, hard_r = _program(hard_left=True)
     panned = _report(hard_l, hard_r)
-    assert panned["scbi"]["bands"]["20-80"]["mid_fraction"] == pytest.approx(0.5, abs=0.08)
-    assert panned["scbi"]["balance"] < 0.2
-    assert panned["scbi"]["score"] < score - 30.0
+    assert panned["scbi_legacy"]["bands"]["20-80"]["mid_fraction"] == pytest.approx(0.5, abs=0.08)
+    assert panned["scbi_legacy"]["balance"] < 0.2
+    assert panned["scbi_legacy"]["score"] < score - 30.0
+    assert panned["scbi"]["score"] < centered["scbi"]["score"] - 15.0
 
     anti_l, anti_r = _program(antiphase=True)
     anti = _report(anti_l, anti_r)
-    assert anti["scbi"]["bands"]["20-80"]["mid_fraction"] == pytest.approx(0.0, abs=0.05)
-    assert anti["scbi"]["bands"]["20-80"]["phase"] < 0.1
+    assert anti["scbi_legacy"]["bands"]["20-80"]["mid_fraction"] == pytest.approx(0.0, abs=0.05)
+    assert anti["scbi_legacy"]["bands"]["20-80"]["phase"] < 0.1
+    assert anti["scbi_legacy"]["score"] < 5.0
     assert anti["scbi"]["score"] < 5.0
 
     wide_l, wide_r = _program(wide=True)
     wide = _report(wide_l, wide_r)
-    assert wide["scbi"]["score"] > 70.0
+    assert wide["scbi_legacy"]["score"] > 70.0
+    assert wide["scbi"]["score"] == pytest.approx(centered["scbi"]["score"], abs=8.0)
 
     silence = _mono(np.zeros(48000))
     assert silence["scbi"] is None
+    assert silence["scbi_legacy"] is None
     encoded = json.dumps(silence)
     assert "NaN" not in encoded and "Infinity" not in encoded
 
@@ -213,9 +223,12 @@ def test_uniform_gain_of_minus_six_db_keeps_the_score():
 def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     left, right = _program(seconds=1.0)
     report = _report(left, right, include_timeline=True, timeline_seconds=0.5)
-    assert report["scbi"]["version"] == SCBI_VERSION
-    assert "20-80" in report["scbi"]["bands"]
-    assert "80-250" in report["scbi"]["bands"]
+    assert report["scbi"]["version"] == "0.2.0"
+    assert report["scbi_legacy"]["version"] == SCBI_VERSION
+    assert "20-80" in report["scbi_legacy"]["bands"]
+    assert "80-250" in report["scbi_legacy"]["bands"]
+    assert "20-40" in report["low_frequency"]["bands"]
+    assert report["low_frequency"]["deep_sub_share"] is not None
     assert _file_summary(report)["scbi"] == pytest.approx(report["scbi"]["score"])
     assert report["timeline"]
     assert "scbi" not in report["timeline"][0]
@@ -229,8 +242,13 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
         records.extend(meter.push(left[start : start + 4800], right[start : start + 4800]))
     assert records
     compact = scbi_compact(records[0]["scbi"])
-    assert set(compact) == {"version", "score", "presence", "spatial_stability"}
+    assert set(compact) == {"version", "score", "bass_character", "spatial_stability"}
     assert "calibration" not in compact
+    assert set(records[0]["low_frequency"]) >= {
+        "deep_sub_relative_db",
+        "deep_sub_share",
+        "deep_sub_density_vs_upper_bass_db",
+    }
 
     log = LiveLog(
         tmp_path,
@@ -250,12 +268,13 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     _offer_interval(log, records[0], _Analyzer(), ring)
     log.close("complete", audio_overruns=0)
     session = json.loads((log.directory / "session.json").read_text(encoding="utf-8"))
-    assert session["scbi"]["version"] == "0.1.0"
-    assert session["scbi"]["weights"]["sub"] == 0.65
-    assert session["scbi"]["presence_anchors_db"]["upper_bass"] == [-24.0, -8.0]
+    assert session["scbi"]["version"] == "0.2.0"
+    assert session["scbi"]["character_weights"]["deep_sub_presence"] == 0.40
+    assert session["scbi"]["anchors"]["deep_sub_relative_db"] == [-22.0, -6.0]
     line = json.loads((log.metrics_path).read_text(encoding="utf-8").splitlines()[0])
-    assert line["scbi"]["version"] == "0.1.0"
+    assert line["scbi"]["version"] == "0.2.0"
     assert "calibration" not in line["scbi"]
+    assert "bands" not in line["low_frequency"]
     assert math.isfinite(line["scbi"]["score"])
 
     panel = render_text(
@@ -310,15 +329,19 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
 
     fresh = slim_report(report)
     old = slim_report({"analysis": {"mid_percent": 50.0}, "source": {"path": "old.wav", "filename": "old.wav"}})
+    legacy_row = {"scbi": {"version": "0.1.0", "score": 98.2}}
     assert old["scbi"] is None
-    summary = scbi_summary([fresh, old, {"scbi": 0.0}])
-    assert summary["reports_with_scbi"] == 2
+    assert fresh["scbi_version"] == "0.2.0"
+    summary = scbi_summary([fresh, old, legacy_row, {"scbi": 0.0}])
     assert summary["reports_without_scbi"] == 1
-    assert summary["coverage_percent"] == pytest.approx(100.0 * 2.0 / 3.0)
-    assert summary["mean"] == pytest.approx((fresh["scbi"] + 0.0) / 2.0)
+    assert summary["reports_unversioned"] == 1
+    assert set(summary["versions"]) == {"0.1.0", "0.2.0"}
+    assert summary["versions"]["0.1.0"]["reports"] == 1
+    assert summary["versions"]["0.1.0"]["mean"] == pytest.approx(98.2)
+    assert summary["versions"]["0.2.0"]["mean"] == pytest.approx(fresh["scbi"])
     batch = build_summary(
         {
-            "results": [{**fresh, "ok": True}, {**old, "ok": True}],
+            "results": [{**fresh, "ok": True}, {**old, "ok": True}, {**legacy_row, "ok": True}],
             "root": str(tmp_path),
             "report_dir": str(tmp_path),
             "status_path": None,
@@ -326,7 +349,9 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
         _config(),
     )
     assert batch["scbi_summary"]["reports_without_scbi"] == 1
-    assert batch["scbi_summary"]["reports_with_scbi"] == 1
+    assert batch["scbi_summary"]["versions"]["0.2.0"]["reports"] == 1
+    assert batch["scbi_summary"]["versions"]["0.1.0"]["reports"] == 1
+    assert "mean" not in batch["scbi_summary"]
     decision = _report_is_current(report, report["configuration_hash"])
     stripped = dict(report)
     stripped.pop("scbi")

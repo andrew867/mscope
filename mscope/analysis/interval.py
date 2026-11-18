@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import numpy as np
 
-from mscope.analysis.scbi import compute_scbi
+from mscope.analysis.scbi import compute_scbi_v02, scbi_legacy
 from mscope.dsp.correlation import correlation_from_sums
 from mscope.dsp.energy import EnergyAccumulator, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
+from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, apply_low_frequency_levels
 from mscope.dsp.numbers import db_to_amplitude
 from mscope.dsp.spectrum import WelchAccumulator, measure_band
 from mscope.models.config import AnalysisConfig
@@ -92,13 +93,33 @@ class IntervalMeter:
             ]
         else:
             bands = [measure_band(spectra, band.name, band.low_hz, band.high_hz, band.label) for band in self.config.bands]
-        attach_band_levels(bands, self._levels.report(metrics["stereo_rms_dbfs"]))
+        level_report = self._levels.report(metrics["stereo_rms_dbfs"])
+        attach_band_levels(bands, level_report)
+        if spectra is None:
+            lf_items = [
+                {"name": band.name, "label": band.label, "low_hz": band.low_hz, "high_hz": band.high_hz}
+                for band in LF_DIAGNOSTIC_BANDS
+            ]
+        else:
+            lf_items = [
+                measure_band(spectra, band.name, band.low_hz, band.high_hz, band.label)
+                for band in LF_DIAGNOSTIC_BANDS
+            ]
+        low_frequency = apply_low_frequency_levels(
+            lf_items,
+            level_report,
+            metrics.get("stereo_rms_dbfs"),
+            metrics.get("stereo_energy"),
+        )
+        silent = bool(metrics["silent"])
         payload = {
             "interval_seconds": frames / self.sample_rate,
             "interval_frames": frames,
             "overall": _overall(metrics),
             "bands": bands,
-            "scbi": compute_scbi(bands, fullband_silent=bool(metrics["silent"])),
+            "low_frequency": low_frequency,
+            "scbi": compute_scbi_v02(bands, low_frequency, fullband_silent=silent),
+            "scbi_legacy": scbi_legacy(bands, fullband_silent=silent),
         }
         self._pending = 0
         self._reset()
@@ -107,7 +128,12 @@ class IntervalMeter:
     def _reset(self) -> None:
         silence = db_to_amplitude(self.config.silence_dbfs)
         self._energy = EnergyAccumulator(silence, self.config.clip_threshold)
-        self._levels = BandLevelTracker(self.sample_rate, self.config.bands, silence, self.config.clip_threshold)
+        self._levels = BandLevelTracker(
+            self.sample_rate,
+            list(self.config.bands) + list(LF_DIAGNOSTIC_BANDS),
+            silence,
+            self.config.clip_threshold,
+        )
         self._welch = WelchAccumulator(
             self.sample_rate,
             self.config.fft_size,

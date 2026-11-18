@@ -13,10 +13,11 @@ import numpy as np
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
 from mscope.buildinfo import build_info
 from mscope.analysis.flags import evaluate_flags
-from mscope.analysis.scbi import compute_scbi
+from mscope.analysis.scbi import compute_scbi_v02, scbi_legacy
 from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
+from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, apply_low_frequency_levels
 from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
 from mscope.dsp.numbers import amplitude_dbfs, db_to_amplitude, mean_square_dbfs
 from mscope.dsp.phase import anti_phase_duration, minimum_correlation
@@ -123,6 +124,7 @@ class StreamingAnalyzer:
         level_report = {} if self.levels is None else self.levels.report(metrics["stereo_rms_dbfs"])
         for collection in (detail, hypothesis, bass, core):
             attach_band_levels(collection, level_report)
+        low_frequency = _low_frequency(spectra, level_report, metrics)
         metrics["correlation"] = None if metrics["silent"] else _global_correlation(self.energy)
         correlation_stats = series_stats([record["correlation"] for record in self._correlation.records])
         anti_seconds, anti_percent = anti_phase_duration(
@@ -230,9 +232,13 @@ class StreamingAnalyzer:
             "dynamics": _dynamics(self, metrics),
             "phase": phase,
             "experimental_mono_translation_index": index,
+            "low_frequency": low_frequency,
             "scbi": None
             if self.levels is None
-            else compute_scbi(detail, fullband_silent=bool(metrics["silent"])),
+            else compute_scbi_v02(detail, low_frequency, fullband_silent=bool(metrics["silent"])),
+            "scbi_legacy": None
+            if self.levels is None
+            else scbi_legacy(detail, fullband_silent=bool(metrics["silent"])),
             "timeline": timeline,
             "flags": flags,
             "warnings": [flag for flag in flags if flag["severity"] == "warning"],
@@ -340,7 +346,24 @@ def _level_bands(config: AnalysisConfig) -> list[Band]:
     bands = list(config.bands) + list(config.hypothesis_bands) + list(config.core_bands)
     for cutoff in config.bass_cutoffs_hz:
         bands.append(Band(f"below_{cutoff:g}", 0.0, float(cutoff), f"<{cutoff:g} Hz"))
+    bands.extend(LF_DIAGNOSTIC_BANDS)
     return bands
+
+
+def _low_frequency(spectra, level_report: dict, metrics: dict) -> dict | None:
+    if spectra is None:
+        items = [
+            {"name": band.name, "label": band.label, "low_hz": band.low_hz, "high_hz": band.high_hz}
+            for band in LF_DIAGNOSTIC_BANDS
+        ]
+    else:
+        items = _measure_bands(spectra, LF_DIAGNOSTIC_BANDS)
+    return apply_low_frequency_levels(
+        items,
+        level_report,
+        metrics.get("stereo_rms_dbfs"),
+        metrics.get("stereo_energy"),
+    )
 
 
 def _measure_bands(spectra, bands) -> list[dict]:

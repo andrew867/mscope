@@ -15,7 +15,8 @@ import numpy as np
 from mscope import SCHEMA_VERSION
 from mscope.analysis.engine import StreamingAnalyzer
 from mscope.analysis.interval import IntervalMeter
-from mscope.analysis.scbi import compute_scbi, fullband_silent, scbi_compact
+from mscope.analysis.scbi import compute_scbi_v02, fullband_silent, scbi_compact
+from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, low_frequency_compact, low_frequency_display, low_frequency_report
 from mscope.capture.base import AudioSource
 from mscope.capture.ring_buffer import RingBuffer
 from mscope.dsp.correlation import correlation
@@ -213,6 +214,7 @@ def _offer_interval(live_log: LiveLog, interval: dict, analyzer: StreamingAnalyz
         },
         "overall": interval["overall"],
         "bands": interval["bands"],
+        "low_frequency": low_frequency_compact(interval.get("low_frequency")),
         "scbi": scbi_compact(interval.get("scbi")),
     }
     live_log.offer(record)
@@ -260,7 +262,28 @@ def _snapshot(
             extra = overlay.get(edge_key(float(band["low_hz"]), float(band["high_hz"])))
             if extra:
                 band.update(extra)
-    scored = compute_scbi(model["bands"], fullband_silent=fullband_silent(report.get("analysis")))
+        analysis = report.get("analysis") or {}
+        lf_items = []
+        for spec in LF_DIAGNOSTIC_BANDS:
+            item = {"name": spec.name, "low_hz": spec.low_hz, "high_hz": spec.high_hz}
+            extra = overlay.get(edge_key(spec.low_hz, spec.high_hz))
+            if extra:
+                item.update(extra)
+            lf_items.append(item)
+        low_frequency = low_frequency_report(
+            lf_items,
+            analysis.get("stereo_rms_dbfs"),
+            analysis.get("stereo_energy"),
+        )
+        model["low_frequency"] = low_frequency_display(low_frequency)
+        scored = compute_scbi_v02(
+            model["bands"],
+            low_frequency,
+            fullband_silent=fullband_silent(analysis),
+        )
+    else:
+        model["low_frequency"] = None
+        scored = None
     model["scbi"] = None if scored is None else scored.get("score")
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)
@@ -302,6 +325,7 @@ def _waiting(capture) -> dict:
         "flags": [],
         "experimental": None,
         "scbi": None,
+        "low_frequency": None,
         "overruns": 0,
         "logging": False,
         "telemetry_dropped": 0,

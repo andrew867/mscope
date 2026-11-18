@@ -44,9 +44,15 @@ DEFINITIONS = {
         "phase remain the Welch one-sided spectrum."
     ),
     "scbi": (
-        "experimental SCBI 0.1.0. 100 * low-frequency presence * low-frequency spatial stability. "
-        "Presence uses relative band level, so a uniform gain change does not move the score. "
+        "experimental SCBI. New reports use 0.2.0: 100 * bass character * low-frequency spatial stability. "
+        "Bass character uses relative 20-60 Hz level, 60-120 Hz level, the share of LF energy below 60 Hz, "
+        "and relative 20-120 Hz level. Spatial stability is the SCBI 0.1 center, balance, and correlation term. "
+        "A uniform gain change does not move the score. Reports that already store 0.1.0 keep that score. "
         "It is not a standardized audio metric and it is not an overall rating of mix quality."
+    ),
+    "low_frequency": (
+        "Diagnostic slices at 20-40, 40-60, 60-80, 80-120, and 120-250 Hz, plus sums of those energies. "
+        "Energy density divides a slice's energy by its bandwidth because raw integrated energy grows with bandwidth."
     ),
 }
 
