@@ -59,7 +59,7 @@ mscope compare track-a.json track-b.json
 
 Batch failures are recorded and do not stop the rest of the folder. Subfolders are scanned unless you pass `--no-recursive`.
 
-Progress stays in the source folder. Each finished track is appended to `mscope.status.jsonl`, one JSON object per line, and that line is flushed. `mscope.status.json` is the readable snapshot: it is written at the start, again every 100 tracks, and at shutdown. A rerun reads the journal after the snapshot, so a crash between those rewrites still skips finished tracks. Each entry stores the MScope version, formula version, analysis-parameter hash, canonical source path, size, modification time, status, report path, decoded-audio fingerprint, Chromaprint fingerprint, and error. A rerun skips a track only when all of those still match this build. An older formula or analyzer version is analyzed again. `--overwrite` analyzes every file again. Failed tracks are retried.
+Progress stays in the source folder. Each finished track is appended to `mscope.status.jsonl`, one JSON object per line, and that line is flushed. `mscope.status.json` is the readable snapshot: it is written at the start, again every 100 tracks, and at shutdown. A rerun reads the journal after the snapshot, so a crash between those rewrites still skips finished tracks. Each entry stores the MScope version, formula version, analysis-parameter hash, canonical source path, size, modification time, status, report path, decoded-audio fingerprint, Chromaprint fingerprint, and error. A rerun skips a track only when all of those still match the running analyzer. An older formula or analyzer version is analyzed again. The git `build` record is not one of those checks, so a new commit does not make finished tracks run again. `--overwrite` analyzes every file again. Failed tracks are retried.
 
 File and batch analysis read the decoder to the end and measure every sample. They do not use the live capture ring buffer, so a slow transform cannot drop audio. Live capture can still report `buffer overruns` when the display falls behind; that count belongs to the capture session only. WAV, FLAC, and AIFF frame counts are exact, and a short decode fails the file. An MP3 frame count from libsndfile is `mpg123_length`, a header estimate that can run several seconds past the samples the decoder returns; that gap is recorded and the file is still analyzed.
 
@@ -202,9 +202,11 @@ The DSP thread queues a record with `put_nowait`. The writer thread appends the 
 
 Every report includes schema version `1.0`, the MScope version, the configuration, a SHA-256 of that configuration, the source SHA-256, sample rate, analyzed sample count, and the decoder name. Numbers are never `NaN` or `Infinity`. Missing values are JSON `null`.
 
+Each new report also carries `build`: the analyzer version, the full git commit, and whether the worktree was dirty. That object says which code produced the measurement. It is not part of the configuration hash. Reports written before this field existed have no `build`; a batch leaves those tracks skipped and records null provenance for them. A folder summary's own `build` is the code that wrote the summary. A file row's `build` is the code that measured that file. `session.json` carries the same object for a live session. The one-second JSONL lines do not repeat it.
+
 File and batch reports also store a `summary` (identity plus the headline Mid/Side figures) and a `timeline` time series. `--no-timeline` skips the series. Embedded tags are read with Mutagen and cross-checked with FFprobe when it is on `PATH`. `metadata.raw` keeps every non-binary tag, including vendor fields the canonical list does not name. Picture frames are recorded as a size and MIME type, not the image bytes. Folder rankings include title, artist, and album alongside the filename.
 
-The same file and the same configuration produce numerically equivalent measurements. `analyzed_at` is the only field that changes between repeats.
+The same file and the same configuration produce numerically equivalent measurements. `analyzed_at` records when the report was written. `build` records the git commit. Neither field changes the measurements or which finished tracks a batch skips.
 
 ## Layout
 

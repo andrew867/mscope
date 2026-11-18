@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
+from mscope.buildinfo import build_info
 from mscope.analysis.aggregate import population, rankings, scbi_summary, statistics
 from mscope.analysis.recordings import recording_links
 from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM, FINGERPRINT_NORMALIZATION
@@ -28,6 +29,7 @@ def build_summary(batch: dict, config: AnalysisConfig) -> dict:
         "schema_version": SCHEMA_VERSION,
         "kind": "batch_summary",
         "analyzer": {"name": ANALYZER_NAME, "version": __version__},
+        "build": build_info(),
         "identity": config.identity_dict(),
         "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "root": batch["root"],
@@ -106,6 +108,7 @@ def _file_row(row: dict, canonical: dict, roles: dict) -> dict:
         "recording_role": recording_role,
         "recording_of": recording_of,
         "report": row.get("report"),
+        "build": row.get("build"),
         "duration_seconds": row.get("duration_seconds"),
         "mid_percent": row.get("mid_percent"),
         "side_percent": row.get("side_percent"),

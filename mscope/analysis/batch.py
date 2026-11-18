@@ -462,6 +462,7 @@ def _note(status: dict, result: dict) -> None:
         "schema_version": SCHEMA_VERSION,
         "fingerprint_algorithm": result.get("fingerprint_algorithm") or FINGERPRINT_ALGORITHM,
         "configuration_hash": status.get("configuration_hash"),
+        "build": result.get("build"),
         "sha256": result.get("sha256"),
         "audio_fingerprint": result.get("audio_fingerprint"),
         "recording_fingerprint": result.get("recording_fingerprint"),

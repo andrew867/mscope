@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
+from mscope.buildinfo import build_info
 from mscope.analysis.scbi import scbi_metadata
 from mscope.dsp.levels import BAND_FILTER_ORDER
 from mscope.dsp.numbers import sanitize
@@ -174,6 +175,7 @@ class LiveLog:
             "log_interval_seconds": self.interval_seconds,
             "source": self.source,
             "analyzer": {"name": ANALYZER_NAME, "version": __version__},
+            "build": build_info(),
             "config": self.config,
             "bands": self.bands,
             "scbi": self.scbi,

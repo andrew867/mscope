@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from mscope import ANALYZER_NAME, SCHEMA_VERSION, __version__
+from mscope.buildinfo import build_info
 from mscope.analysis.flags import evaluate_flags
 from mscope.analysis.scbi import compute_scbi
 from mscope.dsp.correlation import correlation, series_stats
@@ -206,6 +207,7 @@ class StreamingAnalyzer:
         return {
             "schema_version": SCHEMA_VERSION,
             "analyzer": {"name": ANALYZER_NAME, "version": __version__},
+            "build": build_info(),
             "analyzed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "definitions": DEFINITIONS,
             "source": source_out,

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from mscope import SCHEMA_VERSION, __version__
+from mscope.buildinfo import build_info
 from mscope.analysis.batch import (
     DEFAULT_INCLUDE,
     default_report_dir,
@@ -221,7 +222,7 @@ def _capture_runtime_args(parser: argparse.ArgumentParser) -> None:
 
 def cmd_version(args: argparse.Namespace) -> int:
     chromaprint = chromaprint_status()
-    payload = {"name": "mscope", "version": __version__, "schema_version": SCHEMA_VERSION}
+    payload = {"name": "mscope", "version": __version__, "schema_version": SCHEMA_VERSION, "build": build_info()}
     library_version = chromaprint.get("library_version") if chromaprint.get("available") else None
     if library_version:
         payload["chromaprint"] = library_version
@@ -230,9 +231,17 @@ def cmd_version(args: argparse.Namespace) -> int:
     else:
         print(f"mscope {__version__}")
         print(f"schema {SCHEMA_VERSION}")
+        print(_build_line(payload["build"]))
         if library_version:
             print(f"chromaprint {library_version}")
     return 0
+
+
+def _build_line(build: dict) -> str:
+    commit = build.get("git_commit") or "unknown"
+    if build.get("dirty") is True:
+        return f"build {commit} dirty"
+    return f"build {commit}"
 
 
 def cmd_schema(args: argparse.Namespace) -> int:

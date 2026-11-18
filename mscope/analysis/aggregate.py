@@ -197,6 +197,7 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
         "integrated_lufs": lufs.get("integrated_lufs"),
         "experimental_index": index.get("value") if isinstance(index, dict) else None,
         "scbi": _scbi_score(report.get("scbi")),
+        "build": report.get("build"),
         "warnings": [item.get("code") for item in report.get("warnings") or []],
         "root": None if root is None else str(root),
     }

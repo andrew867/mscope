@@ -182,7 +182,11 @@ class AnalysisConfig:
         }
 
     def identity_dict(self) -> dict:
-        """Versions that must match before a saved report can be reused."""
+        """Versions that must match before a saved report can be reused.
+
+        The git build id is provenance. It stays out of this dictionary so a
+        new commit does not change the configuration hash.
+        """
         return {
             "analyzer_version": __version__,
             "schema_version": SCHEMA_VERSION,

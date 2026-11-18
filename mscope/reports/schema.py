@@ -31,6 +31,19 @@ REPORT_SCHEMA = {
                 "version": {"type": "string"},
             },
         },
+        "build": {
+            "type": "object",
+            "description": (
+                "Provenance for the code that wrote this report: version, git commit, and whether "
+                "the worktree was dirty. Optional. Absent on older reports. Not part of the "
+                "configuration hash or batch resume."
+            ),
+            "properties": {
+                "version": {"type": "string"},
+                "git_commit": {"type": ["string", "null"]},
+                "dirty": {"type": ["boolean", "null"]},
+            },
+        },
         "analyzed_at": {"type": "string"},
         "source": {
             "type": "object",
@@ -168,6 +181,13 @@ SUMMARY_SCHEMA = {
         "root": {"type": "string"},
         "configuration": {"type": "object"},
         "configuration_hash": {"type": "string"},
+        "build": {
+            "type": "object",
+            "description": (
+                "Provenance for the code that wrote this summary. Per-file build, when present, "
+                "is the code that measured that file. Not part of the configuration hash or batch resume."
+            ),
+        },
         "counts": {"type": "object"},
         "statistics": {"type": "object"},
         "scbi_summary": {

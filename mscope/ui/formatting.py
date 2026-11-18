@@ -78,6 +78,15 @@ def _text(value) -> str:
     return "null" if value is None else str(value)
 
 
+def _build_text(build) -> str:
+    if not isinstance(build, dict):
+        return "null"
+    commit = build.get("git_commit") or "unknown"
+    if build.get("dirty") is True:
+        return f"{commit} dirty"
+    return str(commit)
+
+
 def plain_report(report: dict) -> str:
     analysis = report["analysis"]
     source = report["source"]
@@ -118,6 +127,7 @@ def plain_report(report: dict) -> str:
         f"sample_peak_dbfs: {num(analysis.get('sample_peak_dbfs'))}",
         f"clip_count: {analysis.get('clip_count')}",
         f"silence_percent: {num(analysis.get('silence_percent'))}",
+        f"build: {_build_text(report.get('build'))}",
         f"configuration_hash: {report.get('configuration_hash')}",
         "mono_retention_note: energy fraction retained by an L+R fold, not perceptual loudness",
     ]

@@ -36,9 +36,17 @@ def test_help_and_version_and_schema():
     payload = json.loads(version.stdout)
     assert payload["version"] == "0.1.0"
     assert payload["schema_version"] == "1.0"
+    assert payload["build"]["version"] == "0.1.0"
+    assert set(payload["build"]) == {"version", "git_commit", "dirty"}
     plain = run("version")
     assert "mscope 0.1.0" in plain.stdout
     assert "schema 1.0" in plain.stdout
+    if payload["build"]["git_commit"] and payload["build"]["dirty"] is True:
+        assert f"build {payload['build']['git_commit']} dirty" in plain.stdout
+    elif payload["build"]["git_commit"]:
+        assert f"build {payload['build']['git_commit']}" in plain.stdout
+    else:
+        assert "build unknown" in plain.stdout
     from mscope.dsp.chromaprint_stream import chromaprint_status
 
     chromaprint = chromaprint_status()
