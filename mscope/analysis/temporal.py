@@ -77,7 +77,7 @@ from mscope.analysis.scbi import (
 from mscope.dsp.correlation import correlation_from_sums
 from mscope.dsp.levels import absolute_fields, edge_key, metrics_from_sums
 from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, low_frequency_report
-from mscope.dsp.numbers import clamp, finite, power_db
+from mscope.dsp.numbers import clamp, finite, floor_db, power_db
 from mscope.dsp.energy import SILENCE_ENERGY
 
 
@@ -1250,7 +1250,7 @@ def _pulse_contrast(energies) -> float | None:
     upper = _energy_db(energy, 90)
     if median is None or upper is None:
         return None
-    return upper - median
+    return floor_db(upper - median)
 
 
 def _spatial_qualified(hops: list[_Hop], spectral: np.ndarray) -> float | None:

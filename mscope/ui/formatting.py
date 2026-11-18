@@ -183,7 +183,7 @@ def plain_live(state: dict) -> str:
         f"sm_db={num(state.get('side_mid_db'))} "
         f"corr_i={num(state.get('correlation_instant'), 3)} "
         f"corr_r={num(state.get('correlation_rolling'), 3)} "
-        f"rms={num(state.get('stereo_rms_dbfs'))} "
+        f"rms={dbfs(state.get('stereo_rms_dbfs'), 2)} "
         f"{_scbi_live(state)}"
         f"status={state.get('status')}"
     )

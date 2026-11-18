@@ -22,7 +22,10 @@ DEFINITIONS = {
     "correlation": "sum(L*R) / sqrt(sum(L^2) * sum(R^2)), without mean removal.",
     "identity": "E_L + E_R = 2 * (E_M + E_S)",
     "stereo_energy": "(E_L + E_R) / 2, which equals E_M + E_S for the normalized matrix.",
-    "rms_dbfs": "10 * log10(mean(x^2)). Null when the mean square is zero. The display shows that null as -inf.",
+    "rms_dbfs": (
+        "10 * log10(mean(x^2)). Null when the mean square is zero or the level is below -150 dB. "
+        "The display shows that null as -inf."
+    ),
     "peak_dbfs": "20 * log10(max(abs(x))). Null when the peak is zero.",
     "stereo_peak_dbfs": "20 * log10(max(max(abs(L)), max(abs(R)))). Same value as sample_peak_dbfs.",
     "crest_factor_db": (

@@ -103,7 +103,7 @@ crest factor dB   = stereo peak dBFS − stereo RMS dBFS
 mono energy delta = 10 log10(E_M / stereo energy) = 10 log10(Mid% / 100)
 ```
 
-Mono energy delta is the gap between the stereo energy and the Mid component. It is not the electrical gain of a raw `L+R` sum. `100%` Mid is `0 dB`, `90%` is about `-0.46 dB`, `80%` is about `-0.97 dB`, and `50%` is about `-3.01 dB`. A silent measurement is JSON `null` and the live screen shows `-inf`. An undefined ratio, such as correlation with one channel at zero, stays null and the screen shows `—`.
+Mono energy delta is the gap between the stereo energy and the Mid component. It is not the electrical gain of a raw `L+R` sum. `100%` Mid is `0 dB`, `90%` is about `-0.46 dB`, `80%` is about `-0.97 dB`, and `50%` is about `-3.01 dB`. A silent measurement is JSON `null` and the live screen shows `-inf`. The same thing happens to a level below `-150 dB`: filter leakage can come out as `-544 dB` or `-2334 dB`, and that is not a level. An undefined ratio, such as correlation with one channel at zero, stays null and the screen shows `—`.
 
 `stereo_peak_dbfs` is the same number as the existing `sample_peak_dbfs`.
 

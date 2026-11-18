@@ -8,9 +8,9 @@ import pytest
 from mscope.analysis.engine import StreamingAnalyzer
 from mscope.analysis.interval import IntervalMeter
 from mscope.dsp.correlation import correlation
-from mscope.dsp.energy import EnergyAccumulator, stereo_metrics
-from mscope.dsp.levels import BandLevelTracker, RollingLevelWindow, edge_key
-from mscope.dsp.numbers import db_to_amplitude, ratio_db
+from mscope.dsp.energy import EnergyAccumulator, balance_db, stereo_metrics
+from mscope.dsp.levels import BandLevelTracker, RollingLevelWindow, absolute_fields, edge_key
+from mscope.dsp.numbers import amplitude_dbfs, db_to_amplitude, power_db, ratio_db
 from mscope.models.config import AnalysisConfig
 from mscope.ui.formatting import dbfs, mono_delta_text
 from mscope.ui.live import render_text
@@ -199,6 +199,25 @@ def test_plain_live_line_includes_fullband_stereo_rms():
     assert "mid=100.00" in text
 
 
+def test_levels_below_the_floor_are_silence():
+    # -2334 dB and -544 dB are denormal leakage. -120 dB is a real quiet level.
+    assert power_db(10.0 ** (-233.4)) is None
+    assert power_db(10.0 ** (-54.4)) is None
+    assert power_db(10.0 ** (-12.0)) == pytest.approx(-120.0)
+    assert power_db(10.0 ** (-15.0)) == pytest.approx(-150.0)
+    assert power_db(10.0 ** (-15.01)) is None
+    assert amplitude_dbfs(10.0 ** (-12.0)) is None
+    assert amplitude_dbfs(10.0 ** (-6.0)) == pytest.approx(-120.0)
+    assert ratio_db(1e-30, 1.0) is None
+    assert ratio_db(1e-30, 1e-30) == pytest.approx(0.0)
+    assert balance_db(1e-16, 1.0) is None
+    assert balance_db(0.1, 1.0) == pytest.approx(-20.0, abs=1e-6)
+    fields = absolute_fields({"stereo_rms_dbfs": -149.0}, fullband_stereo_rms_dbfs=10.0)
+    assert fields["relative_band_level_db"] is None
+    kept = absolute_fields({"stereo_rms_dbfs": -40.0}, fullband_stereo_rms_dbfs=-10.0)
+    assert kept["relative_band_level_db"] == pytest.approx(-30.0)
+
+
 def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     assert dbfs(None) == "-inf"
     assert dbfs(-22.34, 1) == "-22.3"
@@ -259,6 +278,14 @@ def test_level_display_uses_inf_for_silence_and_keeps_undefined_blank():
     assert "…" not in narrow_line
     assert "PEAK -6.0" in wide
     assert "CREST 9.0" in wide
+    floored = dict(state)
+    floored["left_rms_dbfs"] = None
+    floored["low_frequency"] = {"bands": {"20-40": {"relative_band_level_db": None}, "40-60": {"relative_band_level_db": -18.0}}}
+    leaked = render_text(floored, width=120)
+    assert "L -inf" in leaked
+    assert "SUB 20-40 -inf" in leaked
+    assert "40-60 -18.0" in leaked
+    assert "60-80 —" in leaked
     assert "CLIPS 0" in wide
     assert "overruns 3" in wide
     assert "dropped 2" in wide

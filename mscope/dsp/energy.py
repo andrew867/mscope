@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from mscope.dsp.matrix import mid_side, sum_diff
-from mscope.dsp.numbers import amplitude_dbfs, finite, mean_square_dbfs, percent, ratio_db
+from mscope.dsp.numbers import amplitude_dbfs, finite, floor_db, mean_square_dbfs, percent, ratio_db
 
 # Energies below this are treated as digital silence for percentages.
 SILENCE_ENERGY = 1e-24
@@ -175,7 +175,7 @@ def crest_db(peak: float, mean_square: float) -> float | None:
     rms_db = amplitude_dbfs(rms)
     if peak_db is None or rms_db is None:
         return None
-    return peak_db - rms_db
+    return floor_db(peak_db - rms_db)
 
 
 def balance_db(energy_left: float, energy_right: float) -> float | None:
@@ -184,4 +184,7 @@ def balance_db(energy_left: float, energy_right: float) -> float | None:
     right = finite(energy_right)
     if left is None or right is None or left <= 0.0 or right <= 0.0:
         return None
-    return 2.0 * ratio_db(left, right)
+    ratio = ratio_db(left, right)
+    if ratio is None:
+        return None
+    return floor_db(2.0 * ratio)

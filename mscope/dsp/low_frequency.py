@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from mscope.dsp.energy import SILENCE_ENERGY
 from mscope.dsp.levels import attach_band_levels
-from mscope.dsp.numbers import finite, power_db, ratio_db
+from mscope.dsp.numbers import finite, floor_db, power_db, ratio_db
 
 DENSITY_NOTE = (
     "raw integrated band energy is affected by bandwidth; "
@@ -248,7 +248,7 @@ def _relative(energy: float | None, fullband_rms: float | None) -> float | None:
     rms = power_db(energy)
     if rms is None or fullband_rms is None:
         return None
-    return rms - fullband_rms
+    return floor_db(rms - fullband_rms)
 
 
 def _share(part: float | None, whole: float | None) -> float | None:

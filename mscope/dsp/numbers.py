@@ -8,6 +8,11 @@ from typing import Any
 import numpy as np
 
 
+# 24-bit dither sits near -144 dBFS. Below this, a level is denormal leakage,
+# not a level a meter should print. JSON stores null; the screen shows -inf.
+DB_FLOOR = -150.0
+
+
 def finite(value: Any) -> float | None:
     if value is None:
         return None
@@ -20,19 +25,27 @@ def finite(value: Any) -> float | None:
     return number
 
 
+def floor_db(value: float | None) -> float | None:
+    """Drop a dB figure that is below the silence floor. None displays as -inf."""
+    value = finite(value)
+    if value is None or value < DB_FLOOR:
+        return None
+    return value
+
+
 def power_db(power: float | None) -> float | None:
-    """10 log10 of a power ratio. None when the power is not positive."""
+    """10 log10 of a power ratio. None when the power is not positive or the level is below the floor."""
     power = finite(power)
     if power is None or power <= 0.0:
         return None
-    return 10.0 * math.log10(power)
+    return floor_db(10.0 * math.log10(power))
 
 
 def amplitude_dbfs(amplitude: float | None) -> float | None:
     amplitude = finite(amplitude)
     if amplitude is None or amplitude <= 0.0:
         return None
-    return 20.0 * math.log10(amplitude)
+    return floor_db(20.0 * math.log10(amplitude))
 
 
 def mean_square_dbfs(mean_square: float | None) -> float | None:
@@ -45,7 +58,7 @@ def ratio_db(numerator: float | None, denominator: float | None) -> float | None
     denominator = finite(denominator)
     if numerator is None or denominator is None or numerator <= 0.0 or denominator <= 0.0:
         return None
-    return 10.0 * math.log10(numerator / denominator)
+    return floor_db(10.0 * math.log10(numerator / denominator))
 
 
 def percent(part: float | None, whole: float | None) -> float | None:

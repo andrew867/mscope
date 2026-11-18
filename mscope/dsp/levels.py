@@ -30,7 +30,7 @@ from scipy.signal import butter, sosfilt
 
 from mscope.dsp.energy import EnergyAccumulator, stereo_metrics
 from mscope.dsp.matrix import mid_side
-from mscope.dsp.numbers import finite
+from mscope.dsp.numbers import finite, floor_db
 
 BAND_FILTER_ORDER = 4
 # Edges closer than this are the same filter. Band declarations are in Hz.
@@ -64,7 +64,7 @@ def absolute_fields(metrics: dict, *, fullband_stereo_rms_dbfs: float | None = N
     """Level block derived from ``stereo_metrics``. Does not include Mid percent."""
     stereo_rms = finite(metrics.get("stereo_rms_dbfs"))
     fullband = finite(fullband_stereo_rms_dbfs)
-    relative = None if stereo_rms is None or fullband is None else stereo_rms - fullband
+    relative = None if stereo_rms is None or fullband is None else floor_db(stereo_rms - fullband)
     return {
         "left_energy": metrics.get("energy_left"),
         "right_energy": metrics.get("energy_right"),

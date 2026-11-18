@@ -15,6 +15,8 @@ import math
 import numpy as np
 from scipy.signal import lfilter, resample_poly
 
+from mscope.dsp.numbers import amplitude_dbfs, floor_db
+
 
 def _shelf(sample_rate: float) -> tuple[np.ndarray, np.ndarray]:
     decibels = 3.999843853973347
@@ -55,7 +57,7 @@ def _highpass(sample_rate: float) -> tuple[np.ndarray, np.ndarray]:
 def lufs_from_mean_square(mean_square: float) -> float | None:
     if mean_square <= 0.0 or not math.isfinite(mean_square):
         return None
-    return -0.691 + 10.0 * math.log10(mean_square)
+    return floor_db(-0.691 + 10.0 * math.log10(mean_square))
 
 
 class LoudnessMeter:
@@ -241,7 +243,7 @@ class TruePeakTracker:
     def dbtp(self) -> float | None:
         if self.peak <= 0.0:
             return None
-        return 20.0 * math.log10(self.peak)
+        return amplitude_dbfs(self.peak)
 
     def _observe(self, left: np.ndarray, right: np.ndarray, discard_pad: bool) -> None:
         up_l = resample_poly(left, self.oversample, 1)

@@ -12,7 +12,7 @@ from rich.table import Table
 from rich.text import Text
 
 from mscope.dsp.low_frequency import low_frequency_display
-from mscope.ui.formatting import bar, clock, plain_number
+from mscope.ui.formatting import bar, clock, dbfs
 from mscope.ui.tables import band_table
 
 # Flag rows stay reserved so a new warning cannot resize the panel.
@@ -151,11 +151,11 @@ def _level_parts(state: dict, *, compact: bool, mark_experimental: bool) -> list
     else:
         scbi = f"{score:.1f}{warming}"
     rows = [
-        ("L", plain_number(state.get("left_rms_dbfs"), 1)),
-        ("R", plain_number(state.get("right_rms_dbfs"), 1)),
-        ("M", plain_number(state.get("mid_rms_dbfs"), 1)),
-        ("S", plain_number(state.get("side_rms_dbfs"), 1)),
-        ("PEAK", plain_number(state.get("sample_peak_dbfs"), 1)),
+        ("L", dbfs(state.get("left_rms_dbfs"), 1)),
+        ("R", dbfs(state.get("right_rms_dbfs"), 1)),
+        ("M", dbfs(state.get("mid_rms_dbfs"), 1)),
+        ("S", dbfs(state.get("side_rms_dbfs"), 1)),
+        ("PEAK", dbfs(state.get("sample_peak_dbfs"), 1)),
         ("CREST", crest_text),
         ("CLIPS", clips_text),
         ("MTI", mti),
@@ -209,10 +209,9 @@ class _LowFrequencyLine:
 
 
 def _db(band) -> str:
-    value = None if not isinstance(band, dict) else band.get("relative_band_level_db")
-    if value is None:
+    if not isinstance(band, dict):
         return "—"
-    return f"{float(value):.1f}"
+    return dbfs(band.get("relative_band_level_db"), 1)
 
 
 def _scbi_score(value) -> float | None:
