@@ -6,6 +6,7 @@ rendering run on the worker and the UI loop.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -14,6 +15,7 @@ import numpy as np
 
 from mscope import SCHEMA_VERSION
 from mscope.analysis.engine import StreamingAnalyzer
+from mscope.analysis.interrupt import InterruptGuard
 from mscope.analysis.interval import IntervalMeter
 from mscope.analysis.scbi import compute_scbi_v02, fullband_silent, scbi_compact
 from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, low_frequency_compact, low_frequency_display, low_frequency_report
@@ -79,57 +81,82 @@ def run_realtime(
     refresh = min(10.0, max(4.0, refresh_hz))
     use_rich = pretty or (not plain and sys.stdout.isatty())
     interrupted = False
-    keys = threading.Thread(target=_watch_reset, args=(stop, state, lock), name="mscope-keys", daemon=True)
+    terminal = _TerminalInput()
+    guard = InterruptGuard()
+    guard.install()
+    keys = threading.Thread(
+        target=_watch_reset,
+        args=(stop, state, lock, terminal),
+        name="mscope-keys",
+        daemon=True,
+    )
     try:
-        if live_log is not None:
-            live_log.open()
-        capture.start(ring)
-        keys.start()
-        worker.start()
-        if use_rich:
-            _rich_loop(state, lock, stop, refresh, worker)
-        else:
-            _plain_loop(state, lock, stop, refresh, worker)
-    except KeyboardInterrupt:
-        interrupted = True
-        stop.set()
+        try:
+            if live_log is not None:
+                live_log.open()
+            capture.start(ring)
+            keys.start()
+            worker.start()
+            if use_rich:
+                _rich_loop(state, lock, stop, refresh, worker)
+            else:
+                _plain_loop(state, lock, stop, refresh, worker)
+        except KeyboardInterrupt:
+            interrupted = True
+            stop.set()
+        finally:
+            stop.set()
+            if state.get("interrupted"):
+                interrupted = True
+            if interrupted:
+                guard.arm()
+            # Restore the tty before anything that can block. The key thread
+            # is a daemon and may be sitting in a read; its own finally is
+            # not guaranteed to run.
+            terminal.restore()
+            _stop_capture(capture)
+            if keys.is_alive():
+                keys.join(timeout=0.3)
+            if worker.is_alive():
+                worker.join(timeout=1.0)
+            if jsonl is not None:
+                jsonl.close()
+            if live_log is not None:
+                status = "error" if state.get("error") is not None else "interrupted" if interrupted else "complete"
+                live_log.close(status, audio_overruns=ring.stats()["overruns"])
+        if interrupted:
+            print("state: interrupted", file=sys.stderr)
+            # The DSP thread owns the analyzer. A report raced against a stuck
+            # process() call is how Ctrl-C turns into a hang, so skip it.
+            if worker.is_alive():
+                return {"interrupted": True}
+        if state.get("error") is not None:
+            raise state["error"]
+        stats = ring.stats()
+        source = {
+            "kind": capture.kind,
+            "path": None,
+            "filename": None,
+            "sha256": None,
+            "sample_rate": capture.sample_rate,
+            "channels": capture.channels,
+            "decoder": "capture",
+            "subtype": None,
+            "format": capture.host_api,
+            "bit_depth": None,
+            "device": capture.description,
+            "device_index": getattr(capture, "device_index", None),
+            "overruns": stats["overruns"],
+            "status_count": stats["status_count"],
+        }
+        report = analyzer.build_report(source)
+        if report_path:
+            write_json(report_path, report)
+            report["report_path"] = str(report_path)
+        _print_final(report, plain or not use_rich)
+        return report
     finally:
-        stop.set()
-        capture.stop()
-        if keys.is_alive():
-            keys.join(timeout=1)
-        if worker.is_alive():
-            worker.join(timeout=5)
-        if jsonl is not None:
-            jsonl.close()
-        if live_log is not None:
-            status = "error" if state.get("error") is not None else "interrupted" if interrupted else "complete"
-            live_log.close(status, audio_overruns=ring.stats()["overruns"])
-    if state.get("error") is not None:
-        raise state["error"]
-    stats = ring.stats()
-    source = {
-        "kind": capture.kind,
-        "path": None,
-        "filename": None,
-        "sha256": None,
-        "sample_rate": capture.sample_rate,
-        "channels": capture.channels,
-        "decoder": "capture",
-        "subtype": None,
-        "format": capture.host_api,
-        "bit_depth": None,
-        "device": capture.description,
-        "device_index": getattr(capture, "device_index", None),
-        "overruns": stats["overruns"],
-        "status_count": stats["status_count"],
-    }
-    report = analyzer.build_report(source)
-    if report_path:
-        write_json(report_path, report)
-        report["report_path"] = str(report_path)
-    _print_final(report, plain or not use_rich)
-    return report
+        guard.close()
 
 
 def _worker(capture, analyzer, ring, display_config, stop, state, lock, jsonl, duration, live_log, log_interval) -> None:
@@ -360,33 +387,106 @@ def _waiting(capture) -> dict:
     }
 
 
-def _watch_reset(stop: threading.Event, state: dict, lock: threading.Lock) -> None:
-    """Queue a programme reset when the operator presses R. DSP stays on its own thread."""
-    if not sys.stdin.isatty():
-        return
-    try:
+class _TerminalInput:
+    """Cbreak reader for R, restored with TCSANOW so Ctrl-C cannot block on drain."""
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+        self._previous = None
+        self._lock = threading.Lock()
+
+    def activate(self) -> bool:
+        if not sys.stdin.isatty():
+            return False
+        try:
+            import termios
+            import tty
+        except ImportError:
+            return False
+        fd = sys.stdin.fileno()
+        try:
+            previous = termios.tcgetattr(fd)
+        except termios.error:
+            return False
+        with self._lock:
+            self._fd = fd
+            self._previous = previous
+        try:
+            tty.setcbreak(fd, termios.TCSANOW)
+        except termios.error:
+            self._previous = None
+            return False
+        return True
+
+    def restore(self) -> None:
+        with self._lock:
+            previous = self._previous
+            fd = self._fd
+            self._previous = None
+        if previous is None or fd is None:
+            return
+        try:
+            import termios
+
+            termios.tcsetattr(fd, termios.TCSANOW, previous)
+        except Exception:
+            return
+
+    def read_key(self, timeout: float) -> str | None:
         import select
-        import termios
-        import tty
-    except ImportError:
+
+        fd = self._fd
+        if fd is None:
+            return None
+        try:
+            ready, _, _ = select.select([fd], [], [], timeout)
+        except (OSError, ValueError):
+            return None
+        if not ready:
+            return None
+        try:
+            data = os.read(fd, 8)
+        except OSError:
+            return None
+        if not data:
+            return None
+        text = data.decode("utf-8", errors="ignore")
+        return text[:1] if text else None
+
+
+def _stop_capture(capture, timeout: float = 0.75) -> None:
+    """capture.stop() can block inside PortAudio or WASAPI. Do not wait it out."""
+    finished = threading.Event()
+
+    def run() -> None:
+        try:
+            capture.stop()
+        except Exception:
+            return
+        finally:
+            finished.set()
+
+    threading.Thread(target=run, name="mscope-capture-stop", daemon=True).start()
+    finished.wait(timeout)
+
+
+def _watch_reset(stop: threading.Event, state: dict, lock: threading.Lock, terminal: _TerminalInput) -> None:
+    """Queue a programme reset when the operator presses R. DSP stays on its own thread."""
+    if not terminal.activate():
         return
-    fd = sys.stdin.fileno()
     try:
-        previous = termios.tcgetattr(fd)
-    except termios.error:
-        return
-    try:
-        tty.setcbreak(fd)
         while not stop.is_set():
-            ready, _, _ = select.select([fd], [], [], 0.2)
-            if not ready:
-                continue
-            key = sys.stdin.read(1)
+            key = terminal.read_key(0.2)
             if key in {"r", "R"}:
                 with lock:
                     state["reset_scbi"] = True
+            elif key == "\x03":
+                # The byte shows up when ISIG is off. Treat it as Ctrl-C.
+                with lock:
+                    state["interrupted"] = True
+                stop.set()
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, previous)
+        terminal.restore()
 
 
 def _rich_loop(state, lock, stop, refresh: float, worker: threading.Thread) -> None:

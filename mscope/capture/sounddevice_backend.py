@@ -90,7 +90,11 @@ class SoundDeviceCapture:
         if stream is None:
             return
         try:
-            stream.stop()
+            abort = getattr(stream, "abort", None)
+            if abort is not None:
+                abort()
+            else:
+                stream.stop()
             stream.close()
         except Exception:
             return

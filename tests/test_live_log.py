@@ -183,6 +183,7 @@ def test_ctrl_c_flushes_complete_jsonl_and_marks_the_session_interrupted(tmp_pat
             os.kill(proc.pid, signal.SIGKILL)
             proc.wait(timeout=5)
     assert proc.returncode == 0, stderr
+    assert "state: interrupted" in stderr
     assert "Traceback" not in stderr
     assert "Traceback" not in stdout
     session_path = metrics.parent / "session.json"
@@ -194,3 +195,77 @@ def test_ctrl_c_flushes_complete_jsonl_and_marks_the_session_interrupted(tmp_pat
     rows = _lines(metrics)
     assert len(rows) >= 2
     assert all(row["type"] == "metrics" and row["interval_seconds"] > 0 for row in rows)
+
+
+def test_ctrl_c_returns_when_capture_stop_blocks(tmp_path):
+    script = tmp_path / "live_stop_blocks.py"
+    script.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "import time",
+                "import numpy as np",
+                "from mscope.analysis.realtime import run_realtime",
+                "from mscope.models.config import AnalysisConfig",
+                "class Source:",
+                "    def __init__(self):",
+                "        self.sample_rate = 48000",
+                "        self.channels = 2",
+                "        self.description = 'buffer'",
+                "        self.host_api = 'test'",
+                "        self.kind = 'live'",
+                "        self._stop = __import__('threading').Event()",
+                "        self._thread = None",
+                "    def probe(self):",
+                "        return None",
+                "    def start(self, ring):",
+                "        def run():",
+                "            block = np.zeros((1024, 2), dtype=np.float32)",
+                "            while not self._stop.is_set():",
+                "                ring.write(block)",
+                "                time.sleep(0.01)",
+                "        self._thread = __import__('threading').Thread(target=run, daemon=True)",
+                "        self._thread.start()",
+                "    def stop(self):",
+                "        time.sleep(30)",
+                "config = AnalysisConfig(fft_size=2048, lufs=False, true_peak=False, include_timeline=False, experimental_index=False)",
+                "run_realtime(Source(), config, plain=True, refresh_hz=8, log_dir=sys.argv[1], log_interval=0.25, label='blocked stop')",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    env["OMP_NUM_THREADS"] = "1"
+    log_dir = tmp_path / "logs"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(log_dir)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 8
+        metrics = None
+        while time.monotonic() < deadline:
+            found = list(log_dir.glob("*/metrics.jsonl"))
+            if found and found[0].stat().st_size > 0:
+                metrics = found[0]
+                break
+            time.sleep(0.05)
+        assert metrics is not None
+        os.kill(proc.pid, signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=4)
+    finally:
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+    assert proc.returncode == 0, stderr
+    assert "state: interrupted" in stderr
+    assert "Traceback" not in stderr
+    session = json.loads((metrics.parent / "session.json").read_text(encoding="utf-8"))
+    assert session["status"] == "interrupted"

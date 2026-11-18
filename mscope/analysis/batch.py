@@ -12,6 +12,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from pathlib import Path
 from mscope import EXPERIMENTAL_FORMULA_VERSION, SCHEMA_VERSION, __version__
 from mscope.analysis.aggregate import slim_report
 from mscope.analysis.file import analyze_file
+from mscope.analysis.interrupt import InterruptGuard
 from mscope.dsp.chromaprint_stream import chromaprint_status
 from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM
 from mscope.models.config import AnalysisConfig
@@ -125,7 +127,11 @@ def run_batch(
     _write_status(status_path, status)
     results: list[dict] = []
     interrupted = False
+    leave = False
+    pool = None
     since_snapshot = [0]
+    guard = InterruptGuard()
+    guard.install()
 
     def record(result: dict) -> None:
         _note(status, result)
@@ -137,65 +143,128 @@ def run_batch(
             since_snapshot[0] = 0
 
     try:
-        if workers <= 1 or len(jobs) <= 1:
-            for index, job in enumerate(jobs, start=1):
-                result = _analyze_job(job, config)
-                results.append(result)
-                record(result)
-                if on_result is not None:
-                    on_result(result, index, len(jobs))
-        else:
-            # Windows starts child interpreters with spawn. Threads stay inside
-            # the PowerShell process that already imported mscope.
-            pool_type = ThreadPoolExecutor if sys.platform == "win32" else ProcessPoolExecutor
-            pool = pool_type(max_workers=workers)
-            futures = []
-            try:
-                futures = [pool.submit(_analyze_job, job, config) for job in jobs]
-                done = 0
-                for future in as_completed(futures):
-                    result = future.result()
-                    done += 1
+        try:
+            if workers <= 1 or len(jobs) <= 1:
+                for index, job in enumerate(jobs, start=1):
+                    result = _analyze_job(job, config)
                     results.append(result)
                     record(result)
                     if on_result is not None:
-                        on_result(result, done, len(jobs))
-            except KeyboardInterrupt:
-                interrupted = True
-                for future in futures:
-                    future.cancel()
-                raise
-            finally:
-                # Worker processes ignore Ctrl-C (the forkserver inherits
-                # SIG_IGN, and the pool treats KeyboardInterrupt as a failed
-                # task). Shut the running decoders down or they keep going
-                # after the summary has been printed.
-                _shutdown_pool(pool, terminate=interrupted)
-    except KeyboardInterrupt:
-        interrupted = True
-        status["state"] = "interrupted"
-        _write_status(status_path, status)
-    if not interrupted:
-        status["state"] = "complete"
-        _write_status(status_path, status)
-    results.sort(key=lambda item: item.get("relative_path") or item.get("path") or "")
-    return {
-        "root": str(root),
-        "report_dir": str(destination),
-        "status_path": str(status_path),
-        "interrupted": interrupted,
-        "results": results,
-    }
+                        on_result(result, index, len(jobs))
+            else:
+                # Windows uses threads. A spawned child would re-import mscope,
+                # and Ctrl-C cannot kill a thread that is blocked in a decode.
+                pool = _executor(workers)
+                futures = []
+                try:
+                    futures = [pool.submit(_analyze_job, job, config) for job in jobs]
+                    done = 0
+                    for future in as_completed(futures):
+                        result = future.result()
+                        done += 1
+                        results.append(result)
+                        record(result)
+                        if on_result is not None:
+                            on_result(result, done, len(jobs))
+                except KeyboardInterrupt:
+                    interrupted = True
+                    for future in futures:
+                        future.cancel()
+                    raise
+                finally:
+                    # Workers ignore Ctrl-C. Waiting for them, or for the
+                    # pool's own manager thread, is what makes the prompt
+                    # never come back when a read is stuck.
+                    leave = _shutdown_pool(pool, terminate=interrupted)
+        except KeyboardInterrupt:
+            interrupted = True
+            if pool is not None:
+                leave = True
+                _terminate_worker_processes(pool)
+                try:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                except Exception:
+                    pass
+            status["state"] = "interrupted"
+            _write_status(status_path, status)
+        if not interrupted:
+            status["state"] = "complete"
+            _write_status(status_path, status)
+        results.sort(key=lambda item: item.get("relative_path") or item.get("path") or "")
+        result = {
+            "root": str(root),
+            "report_dir": str(destination),
+            "status_path": str(status_path),
+            "interrupted": interrupted,
+            "results": results,
+        }
+    finally:
+        guard.close()
+    if interrupted and leave:
+        _exit_interrupted()
+    return result
 
 
-def _shutdown_pool(pool, *, terminate: bool) -> None:
-    if terminate:
-        _terminate_worker_processes(pool)
+def _executor(workers: int):
+    if sys.platform == "win32":
+        return _DaemonThreadPoolExecutor(max_workers=workers, thread_name_prefix="mscope-batch")
+    return ProcessPoolExecutor(max_workers=workers)
+
+
+class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """Worker threads must not keep the process alive after Ctrl-C.
+
+    ThreadPoolExecutor joins non-daemon threads in shutdown(wait=True), and
+    the interpreter joins them again at exit. A decode blocked on a network
+    read would hold the prompt until that read returned.
+    """
+
+    def submit(self, fn, /, *args, **kwargs):
+        real = threading.Thread
+
+        class DaemonThread(real):
+            def __init__(self, *thread_args, **thread_kwargs):
+                thread_kwargs["daemon"] = True
+                super().__init__(*thread_args, **thread_kwargs)
+
+        threading.Thread = DaemonThread
+        try:
+            return super().submit(fn, *args, **kwargs)
+        finally:
+            threading.Thread = real
+
+
+def _exit_interrupted() -> None:
+    print("state: interrupted", file=sys.stderr)
+    print("resume: run the same command again. Finished tracks are skipped.", file=sys.stderr)
     try:
-        pool.shutdown(wait=True, cancel_futures=terminate)
-    except KeyboardInterrupt:
-        _terminate_worker_processes(pool)
+        sys.stderr.flush()
+        sys.stdout.flush()
+    except Exception:
+        pass
+    os._exit(130)
+
+
+def _shutdown_pool(pool, *, terminate: bool) -> bool:
+    """Return True when only os._exit will stop the process.
+
+    shutdown(wait=False) drops the executor's thread reference, so the
+    manager is snapshotted first. Joining it can block inside the queue
+    feeder after a worker has been killed.
+    """
+    if not terminate:
+        pool.shutdown(wait=True, cancel_futures=False)
+        return False
+    manager = getattr(pool, "_executor_manager_thread", None)
+    threads = [thread for thread in list(getattr(pool, "_threads", ()) or ()) if not thread.daemon]
+    _terminate_worker_processes(pool)
+    try:
         pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+    if manager is not None and manager.is_alive() and not getattr(manager, "daemon", False):
+        return True
+    return any(thread.is_alive() for thread in threads)
 
 
 def _terminate_worker_processes(pool) -> None:
@@ -210,7 +279,7 @@ def _terminate_worker_processes(pool) -> None:
         victims.extend(_descendant_pids(pid))
         victims.append(pid)
     _signal_pids(victims, signal.SIGTERM)
-    deadline = time.monotonic() + 1
+    deadline = time.monotonic() + 0.3
     for process in processes:
         remaining = deadline - time.monotonic()
         try:
@@ -223,7 +292,7 @@ def _terminate_worker_processes(pool) -> None:
         try:
             if process.is_alive():
                 process.kill()
-            process.join(timeout=1)
+            process.join(timeout=0.3)
         except Exception:
             pass
 

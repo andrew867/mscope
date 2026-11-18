@@ -295,11 +295,79 @@ def test_ctrl_c_stops_worker_processes(tmp_path):
             proc.communicate(timeout=5)
             raise AssertionError("batch kept running after Ctrl-C")
         assert proc.returncode == 130, stderr or stdout
+        assert "state: interrupted" in stderr
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and any(_pid_alive(pid) for pid in workers):
             time.sleep(0.05)
         alive = [pid for pid in workers if _pid_alive(pid)]
         assert alive == []
+        status = json.loads((root / "mscope.status.json").read_text(encoding="utf-8"))
+        assert status["state"] == "interrupted"
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+
+
+def test_ctrl_c_does_not_wait_for_thread_pool_workers(tmp_path):
+    """Windows batch uses threads. shutdown(wait=True) would sit until time.sleep returns."""
+    root = tmp_path / "Audio"
+    root.mkdir()
+    for name in ("a.wav", "b.wav", "c.wav", "d.wav"):
+        mono_bass(root / name, seconds=0.2)
+    script = tmp_path / "hang_threads.py"
+    script.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "import time",
+                "from pathlib import Path",
+                "import mscope.analysis.batch as batch_module",
+                "from mscope.analysis.batch import run_batch",
+                "from mscope.models.config import AnalysisConfig",
+                "def hang(path, config, relative_path=None):",
+                "    time.sleep(60)",
+                "    raise RuntimeError('worker kept running after interrupt')",
+                "batch_module.analyze_file = hang",
+                "batch_module._executor = lambda workers: batch_module._DaemonThreadPoolExecutor(max_workers=workers, thread_name_prefix='mscope-batch')",
+                "result = run_batch(Path(sys.argv[1]), AnalysisConfig(fft_size=2048, lufs=False, include_timeline=False), workers=2, recursive=False)",
+                "raise SystemExit(130 if result['interrupted'] else 0)",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    env["OMP_NUM_THREADS"] = "1"
+    proc = subprocess.Popen(
+        [sys.executable, str(script), str(root)],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            if (root / "mscope.status.json").is_file():
+                break
+            time.sleep(0.05)
+        assert proc.poll() is None, "thread pool exited before Ctrl-C"
+        time.sleep(0.4)
+        assert proc.poll() is None, "thread pool exited before Ctrl-C"
+        os.killpg(proc.pid, signal.SIGINT)
+        try:
+            stdout, stderr = proc.communicate(timeout=4)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate(timeout=5)
+            raise AssertionError("thread-pool batch kept running after Ctrl-C")
+        assert proc.returncode == 130, stderr or stdout
         status = json.loads((root / "mscope.status.json").read_text(encoding="utf-8"))
         assert status["state"] == "interrupted"
     finally:

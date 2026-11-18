@@ -103,7 +103,14 @@ class WasapiLoopbackCapture:
         self._audio = None
         if stream is not None:
             try:
-                stream.stop_stream()
+                abort = getattr(stream, "abort_stream", None)
+                if abort is not None:
+                    abort()
+                else:
+                    stream.stop_stream()
+            except Exception:
+                pass
+            try:
                 stream.close()
             except Exception:
                 pass
