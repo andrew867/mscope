@@ -124,6 +124,7 @@ def plain_report(report: dict) -> str:
         f"stereo_peak_dbfs: {num(analysis.get('stereo_peak_dbfs'))}",
         f"mono_energy_delta_db: {num(analysis.get('mono_energy_delta_db'))}",
         f"scbi: {_scbi_plain(report.get('scbi'))}",
+        f"scbi_v031: {_scbi_plain(report.get('scbi_v031'))}",
         f"scbi_legacy: {_scbi_plain(report.get('scbi_legacy'))}",
         f"deep_sub_share: {_share_plain(report.get('low_frequency'))}",
         f"sample_peak_dbfs: {num(analysis.get('sample_peak_dbfs'))}",

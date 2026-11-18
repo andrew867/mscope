@@ -165,7 +165,9 @@ def test_audio_fixtures_separate_centered_bass_from_the_other_cases():
     assert legacy["version"] == "0.3.0"
     assert legacy["role"] == "legacy"
     assert legacy["score"] is None
-    assert centered["scbi"]["version"] == "0.3.1"
+    assert centered["scbi"]["version"] == "0.3.2"
+    assert centered["scbi_v031"]["version"] == "0.3.1"
+    assert centered["scbi_v031"]["role"] == "frozen"
     assert centered["scbi"]["score"] is None
     assert centered["scbi"]["warming"] is True
 
@@ -218,7 +220,8 @@ def test_uniform_gain_of_minus_six_db_keeps_the_score():
 def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     left, right = _program(seconds=8.0)
     report = _report(left, right, include_timeline=True, timeline_seconds=0.5)
-    assert report["scbi"]["version"] == "0.3.1"
+    assert report["scbi"]["version"] == "0.3.2"
+    assert report["scbi_v031"]["version"] == "0.3.1"
     assert report["scbi"]["score"] is not None
     assert report["scbi"]["warming"] is True
     assert report["scbi_legacy"]["version"] == "0.3.0"
@@ -265,12 +268,14 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     _offer_interval(log, records[0], fed, ring)
     log.close("complete", audio_overruns=0)
     session = json.loads((log.directory / "session.json").read_text(encoding="utf-8"))
-    assert session["scbi"]["version"] == "0.3.1"
+    assert session["scbi"]["version"] == "0.3.2"
     assert session["scbi"]["spectral_weights"]["deepest_sub_presence"] == 0.20
     assert session["scbi"]["programme_seconds"] == 90.0
     assert session["scbi"]["phrase_seconds"] == 15.0
     line = json.loads((log.metrics_path).read_text(encoding="utf-8").splitlines()[0])
-    assert line["scbi"]["version"] == "0.3.1"
+    assert line["scbi"]["version"] == "0.3.2"
+    assert "attack_tau_effective" in line["scbi"]
+    assert "recent_event_strength" in line["scbi"]
     assert "calibration" not in line["scbi"]
     assert "spectral_weights" not in line["scbi"]
     assert "bands" not in line["low_frequency"]
@@ -336,15 +341,17 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
     assert old["scbi"] is None
     middle = {"scbi": {"version": "0.2.0", "score": 42.0}}
     previous = {"scbi": {"version": "0.3.0", "score": 18.9}}
-    assert fresh["scbi_version"] == "0.3.1"
-    summary = scbi_summary([fresh, old, legacy_row, middle, previous, {"scbi": 0.0}])
+    frozen_row = {"scbi": {"version": "0.3.1", "score": 86.0}}
+    assert fresh["scbi_version"] == "0.3.2"
+    summary = scbi_summary([fresh, old, legacy_row, middle, previous, frozen_row, {"scbi": 0.0}])
     assert summary["reports_without_scbi"] == 1
     assert summary["reports_unversioned"] == 1
-    assert set(summary["versions"]) == {"0.1.0", "0.2.0", "0.3.0", "0.3.1"}
+    assert set(summary["versions"]) == {"0.1.0", "0.2.0", "0.3.0", "0.3.1", "0.3.2"}
     assert summary["versions"]["0.1.0"]["mean"] == pytest.approx(98.2)
     assert summary["versions"]["0.2.0"]["mean"] == pytest.approx(42.0)
     assert summary["versions"]["0.3.0"]["mean"] == pytest.approx(18.9)
-    assert summary["versions"]["0.3.1"]["mean"] == pytest.approx(fresh["scbi"])
+    assert summary["versions"]["0.3.1"]["mean"] == pytest.approx(86.0)
+    assert summary["versions"]["0.3.2"]["mean"] == pytest.approx(fresh["scbi"])
     batch = build_summary(
         {
             "results": [
@@ -353,6 +360,7 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
                 {**legacy_row, "ok": True},
                 {**middle, "ok": True},
                 {**previous, "ok": True},
+                {**frozen_row, "ok": True},
             ],
             "root": str(tmp_path),
             "report_dir": str(tmp_path),
@@ -361,7 +369,7 @@ def test_reports_live_records_and_summaries_carry_scbi(tmp_path):
         _config(),
     )
     assert batch["scbi_summary"]["reports_without_scbi"] == 1
-    assert set(batch["scbi_summary"]["versions"]) == {"0.1.0", "0.2.0", "0.3.0", "0.3.1"}
+    assert set(batch["scbi_summary"]["versions"]) == {"0.1.0", "0.2.0", "0.3.0", "0.3.1", "0.3.2"}
     assert "mean" not in batch["scbi_summary"]
     decision = _report_is_current(report, report["configuration_hash"])
     stripped = dict(report)

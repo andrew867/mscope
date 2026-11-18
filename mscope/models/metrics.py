@@ -47,10 +47,10 @@ DEFINITIONS = {
         "phase remain the Welch one-sided spectrum."
     ),
     "scbi": (
-        "experimental SCBI. New reports use 0.3.1, a slow programme estimate. "
+        "experimental SCBI. New reports use 0.3.2, a slow programme estimate. "
         "Fast levels and the 15 second phrase describe what is happening now. "
         "The displayed score remembers about 90 seconds of active programme, so a short gap does not clear it. "
-        "A pause freezes that memory. Reports that already store 0.1.0, 0.2.0, or 0.3.0 keep that score. "
+        "A pause freezes that memory. Reports that already store 0.1.0, 0.2.0, 0.3.0, or 0.3.1 keep that score. "
         "A uniform gain change does not move the score. "
         "It is not a standardized audio metric and it is not an overall rating of mix quality."
     ),

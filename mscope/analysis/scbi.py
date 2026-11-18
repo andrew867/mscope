@@ -18,6 +18,7 @@ SCBI_VERSION = "0.1.0"
 SCBI_V02_VERSION = "0.2.0"
 SCBI_V03_VERSION = "0.3.0"
 SCBI_V031_VERSION = "0.3.1"
+SCBI_V032_VERSION = "0.3.2"
 # Changing a value below changes scores. Bump the SCBI version that uses it.
 BALANCE_MODIFIER = 0.25
 PHASE_MODIFIER = 0.25
@@ -146,6 +147,30 @@ RISE_PHRASE_ANCHORS = (0.35, 0.80)
 EVIDENCE_OCCUPANCY_ANCHORS = (0.40, 0.85)
 EVIDENCE_OCCUPANCY_FLOOR = 0.45
 
+# SCBI 0.3.2. Nothing above this line changes. 0.3.1 stays the frozen integrator.
+# Event strength can shorten the attack. Spacing can lengthen it a little.
+# Neither one may go faster than the 0.3.1 strong attack, and release is untouched.
+EVENT_RATIO_ANCHORS = (0.12, 0.55)
+EVENT_DOSE_ANCHORS = (0.02, 0.25)
+EVENT_STRENGTH_P90_WEIGHT = 0.40
+EVENT_STRENGTH_P75_WEIGHT = 0.25
+EVENT_STRENGTH_RATIO_WEIGHT = 0.20
+EVENT_STRENGTH_DOSE_WEIGHT = 0.15
+LF_20_80_BANDWIDTH_HZ = 60.0
+# Same -40 dB gate the low-frequency report uses before it trusts a share.
+EVENT_LEAKAGE_RATIO = 1e-4
+RECURRENCE_SECONDS = 6.0
+RECURRENCE_COUNT_ANCHORS = (1.0, 3.5)
+# On a 50 ms event every 1 s, reference 0.40/0.50/0.75 and K 0.05/0.10/0.15
+# moved the 10 s score by less than one point. A 3 s cap and a 5 s cap agree
+# until the gap itself reaches the cap.
+GAP_ATTACK_REFERENCE = 0.50
+GAP_ATTACK_K = 0.10
+GAP_ATTACK_CAP = 5.0
+# Spans of 1.0, 1.5, 2.0, and 3.0 were compared on that pattern.
+# 2.0 moves it ahead of frozen 0.3.1. Dense bass stays on the 4 s attack.
+EVENT_BOOST_MAX = 2.0
+
 
 @dataclass(frozen=True)
 class ScbiBand:
@@ -187,6 +212,32 @@ def scbi_compact(result: dict | None) -> dict | None:
     """Live record. Calibration stays in the session file."""
     if not result:
         return None
+    if result.get("version") == SCBI_V032_VERSION:
+        compact = {
+            "version": result["version"],
+            "score": result.get("score"),
+            "spectral_character": result.get("spectral_character"),
+            "phrase_factor": result.get("phrase_factor"),
+            "programme_factor": result.get("programme_factor"),
+            "temporal_factor": result.get("temporal_factor"),
+            "warming": bool(result.get("warming")),
+            "rise_confidence": result.get("rise_confidence"),
+            "fall_confidence": result.get("fall_confidence"),
+            "positive_evidence_seconds": result.get("positive_evidence_seconds"),
+            "negative_evidence_seconds": result.get("negative_evidence_seconds"),
+            "attack_tau_seconds": result.get("attack_tau_seconds"),
+            "release_tau_seconds": result.get("release_tau_seconds"),
+            "track_boundary_armed": bool(result.get("track_boundary_armed")),
+            "recent_event_strength": result.get("recent_event_strength"),
+            "recent_event_strength_p75": result.get("recent_event_strength_p75"),
+            "recent_event_rate_hz": result.get("recent_event_rate_hz"),
+            "recent_gap_median_seconds": result.get("recent_gap_median_seconds"),
+            "gap_attack_slowdown": result.get("gap_attack_slowdown"),
+            "event_strength_boost": result.get("event_strength_boost"),
+            "attack_tau_base": result.get("attack_tau_base"),
+            "attack_tau_effective": result.get("attack_tau_effective"),
+        }
+        return compact
     if result.get("version") == SCBI_V031_VERSION:
         return {
             "version": result["version"],
@@ -339,6 +390,43 @@ def scbi_v031_metadata() -> dict:
         "pause": "inactive hops are not stored and do not age or decay the history",
         "reset": "reset_scbi_history clears the programme memory at a track boundary",
         "boundary": "digital silence beyond boundary_silence_seconds arms a reset on the next active hop",
+    }
+
+
+def scbi_v032_metadata() -> dict:
+    """SCBI 0.3.2 calibration. The 0.3.1 block is included and not reinterpreted."""
+    frozen = scbi_v031_metadata()
+    return {
+        **frozen,
+        "version": SCBI_V032_VERSION,
+        "legacy_version": SCBI_V031_VERSION,
+        "frozen_version": SCBI_V031_VERSION,
+        "event_ratio_anchors": list(EVENT_RATIO_ANCHORS),
+        "event_dose_anchors": list(EVENT_DOSE_ANCHORS),
+        "event_strength_weights": {
+            "spectral_p90": EVENT_STRENGTH_P90_WEIGHT,
+            "spectral_p75": EVENT_STRENGTH_P75_WEIGHT,
+            "lf_energy_ratio": EVENT_STRENGTH_RATIO_WEIGHT,
+            "lf_dose": EVENT_STRENGTH_DOSE_WEIGHT,
+        },
+        "lf_20_80_bandwidth_hz": LF_20_80_BANDWIDTH_HZ,
+        "event_leakage_ratio": EVENT_LEAKAGE_RATIO,
+        "recurrence_seconds": RECURRENCE_SECONDS,
+        "recurrence_count_anchors": list(RECURRENCE_COUNT_ANCHORS),
+        "gap_attack_reference_seconds": GAP_ATTACK_REFERENCE,
+        "gap_attack_k": GAP_ATTACK_K,
+        "gap_attack_cap_seconds": GAP_ATTACK_CAP,
+        "event_boost_max": EVENT_BOOST_MAX,
+        "score": "100 * asymmetric evidence state",
+        "attack": (
+            "0.3.1 tau, times a log gap slowdown, divided by an event-strength boost. "
+            "The result is never faster than the 4 s strong attack. Release taus are unchanged."
+        ),
+        "event_strength": (
+            "0.40*spectral_p90 + 0.25*spectral_p75 + 0.20*normalized 20-80 energy ratio "
+            "+ 0.15*normalized 20-80 dose. Peak is not an input."
+        ),
+        "file_score": "evidence state after the whole song, plus the path of that state",
     }
 
 

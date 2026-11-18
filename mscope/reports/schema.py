@@ -124,7 +124,7 @@ REPORT_SCHEMA = {
         },
         "scbi": {
             "type": ["object", "null"],
-            "description": "Current experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0. New reports use SCBI 0.3.1.",
+            "description": "Current experimental SCBI. Optional. Absent on reports analyzed before SCBI 0.1.0. New reports use SCBI 0.3.2.",
         },
         "scbi_temporal": {
             "type": ["object", "null"],
@@ -138,9 +138,13 @@ REPORT_SCHEMA = {
             "type": ["object", "null"],
             "description": "Latest hop spectral character. A fast diagnostic, not the SCBI.",
         },
+        "scbi_v031": {
+            "type": ["object", "null"],
+            "description": "Frozen SCBI 0.3.1 beside SCBI 0.3.2. Not the current score.",
+        },
         "scbi_legacy": {
             "type": ["object", "null"],
-            "description": "SCBI 0.3.0 kept beside SCBI 0.3.1 for calibration. Not the current score.",
+            "description": "SCBI 0.3.0 kept beside the current score for calibration. Not the current score.",
         },
         "low_frequency": {
             "type": ["object", "null"],

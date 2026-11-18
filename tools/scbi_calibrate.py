@@ -75,9 +75,11 @@ def main(argv: list[str] | None = None) -> int:
     rows = [_measure(item, config) for item in tracks]
     payload = {
         "note": "Calibration diagnostic. Not a ranking and not a judgement of mix quality.",
-        "scbi_current": "0.3.1",
+        "scbi_current": "0.3.2",
+        "scbi_frozen": "0.3.1",
         "scbi_legacy": "0.3.0",
         "scbi_historical": ["0.1.0", "0.2.0"],
+        "programme_window_replay": "0.3.1",
         "phrase_windows_seconds": list(WINDOWS),
         "programme_windows_seconds": list(PROGRAMME_WINDOWS_SECONDS),
         "separation": _separation(rows),
@@ -153,7 +155,8 @@ def _fields(report: dict, temporal) -> dict:
     fields["scbi_0_1"] = _score(compute_scbi(detail, fullband_silent=silent))
     fields["scbi_0_2"] = _score(compute_scbi_v02(detail, low, fullband_silent=silent))
     fields["scbi_0_3"] = _score(report.get("scbi_legacy"))
-    fields["scbi_0_3_1"] = _score(report.get("scbi"))
+    fields["scbi_0_3_1"] = _score(report.get("scbi_v031"))
+    fields["scbi_0_3_2"] = _score(report.get("scbi"))
     current = report.get("scbi") or {}
     for key in (
         "rise_confidence",
@@ -163,6 +166,14 @@ def _fields(report: dict, temporal) -> dict:
         "attack_tau_seconds",
         "release_tau_seconds",
         "track_boundary_armed",
+        "recent_event_strength",
+        "recent_event_strength_p75",
+        "recent_event_rate_hz",
+        "recent_gap_median_seconds",
+        "gap_attack_slowdown",
+        "event_strength_boost",
+        "attack_tau_base",
+        "attack_tau_effective",
     ):
         fields[key] = current.get(key)
     slow = report.get("scbi_programme") or {}
@@ -319,6 +330,14 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
         "scbi_0_2",
         "scbi_0_3",
         "scbi_0_3_1",
+        "scbi_0_3_2",
+        "recent_event_strength",
+        "recent_event_rate_hz",
+        "recent_gap_median_seconds",
+        "gap_attack_slowdown",
+        "event_strength_boost",
+        "attack_tau_base",
+        "attack_tau_effective",
         "qualifying_bass_fraction",
         "strong_bass_fraction",
         "envelope_median",

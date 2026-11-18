@@ -131,7 +131,7 @@ Formula version `0.1.0` mixes bass, core, and presence retention with penalties 
 
 SCBI is an experimental 0-100 index. A high value means substantial deep or low bass that is also spatially stable and strongly represented in the mono sum. It is not a standardized audio metric and it is not an overall rating of mix quality.
 
-New files are scored with SCBI `0.3.1`. A report that already says `0.1.0`, `0.2.0`, or `0.3.0` keeps that score. The analyzer does not reopen it. The versions are never averaged together.
+New files are scored with SCBI `0.3.2`. A report that already says `0.1.0`, `0.2.0`, `0.3.0`, or `0.3.1` keeps that score. The analyzer does not reopen it. The versions are never averaged together. `0.3.1` is still calculated and stored as `scbi_v031`.
 
 SCBI `0.1.0` answered the spatial question once a track crossed a fairly easy presence ceiling on the existing `20–80 Hz` and `80–250 Hz` bands:
 
@@ -240,6 +240,27 @@ Press `R` during a live session to clear the memory when the track changes. The 
 
 Full-band silence still leaves SCBI null. Wide content above the bass bands does not reduce the score. Uniform gain does not move it. Pulse contrast stays a diagnostic.
 
+SCBI `0.3.2` uses that same target and the same release. The only change is the attack time. Each qualifying bass event, from the existing detector, carries the summed hop energies already measured. A relative level is `10 log10` of that slice sum over the full-band sum, not an average of decibel readings and not a bandpass peak.
+
+```text
+event_lf_energy_ratio = sum(E20_80) / sum(Efull)
+event_lf_energy_density = event_lf_energy_ratio / 60 Hz
+event_lf_dose = sum over event hops of (E20_80 / Efull) * hop
+event_strength =
+      0.40 * spectral p90
+    + 0.25 * spectral p75
+    + 0.20 * smoothstep(ratio, 0.12, 0.55)
+    + 0.15 * smoothstep(dose, 0.02 s, 0.25 s)
+
+recurrence = smoothstep(event count, 1, 3.5) * p75(event strength)
+             over the last 6 s of events
+gap_slowdown = 1 + 0.10 * log1p(min(median gap, 5 s) / 0.50 s)
+boost = 1 + 2.0 * recurrence
+attack tau = max(4 s, base tau * gap_slowdown / boost)
+```
+
+One isolated hit does not raise the boost. Two strong events raise it a little. Three or more can use the full boost. Dense bass that already selected the 4 s attack stays there. A 1 to 3 second gap slows the attack only slightly, and a very strong recurring event buys some of that time back. `NOW` and `OCC` are unchanged. `--debug` adds one live row, `EV 0.91  GAPx1.12  ATK 4.5s`. The normal screen does not.
+
 The live screen shows `SCBI 91.7 EXP`, or `SCBI 94.1 EXP ~` while the memory is still filling. A terminal at least 100 columns wide also keeps one diagnostic line, for example `SUB 20-40 -8.7  40-60 -4.9  60-80 -8.2  SHARE 61%  OCC 74%  PULSE 18.0dB  NOW 97  GAP 0.38s`. A narrower terminal omits that line. The line is reserved whenever the terminal is wide, so a flag does not change the panel height. Timeline windows still do not include SCBI or these absolute levels.
 
 Batch summaries keep one distribution per SCBI version. A report with no score is counted in `reports_without_scbi`. A score with no version is counted in `reports_unversioned` and is not placed in any version.
@@ -264,6 +285,7 @@ python tools/scbi_calibrate.py calibration.json --output scbi-calibration
     {"path": "/audio/Freak.flac", "label": "Freak", "class": "positive"},
     {"path": "/audio/Juicy.flac", "label": "Juicy", "class": "positive"},
     {"path": "/audio/Like That.flac", "label": "Like That", "class": "positive"},
+    {"path": "/audio/Body.flac", "label": "Body", "class": "positive"},
     {"path": "/audio/Nicole Kidman.flac", "label": "Nicole Kidman", "class": "positive"},
     {"path": "/audio/Say So.flac", "label": "Say So", "class": "ordinary"},
     {"path": "/audio/Boss Bitch.flac", "label": "Boss Bitch", "class": "ordinary"},
@@ -277,7 +299,7 @@ python tools/scbi_calibrate.py calibration.json --output scbi-calibration
 }
 ```
 
-The tool writes CSV and JSON for SCBI `0.1.0`, `0.2.0`, `0.3.0`, and `0.3.1`. It compares phrase windows of 5, 10, 15, 20, and 30 seconds, programme memories of 45, 60, 90, and 120 seconds, and a grid of envelope release, attack constant, and 3 to 5 second evidence windows. It does not invent a row when a path is missing. Replace the paths with the files on your machine. The class is a label for the separation report. It does not change an individual score.
+The tool writes CSV and JSON for SCBI `0.1.0`, `0.2.0`, `0.3.0`, `0.3.1`, and `0.3.2`. The `s45` through `s120` columns and the release/attack grid are the frozen `0.3.1` replay. The current file score is `0.3.2`. It compares phrase windows of 5, 10, 15, 20, and 30 seconds, programme memories of 45, 60, 90, and 120 seconds, and a grid of envelope release, attack constant, and 3 to 5 second evidence windows. It does not invent a row when a path is missing. Replace the paths with the files on your machine. The class is a label for the separation report. It does not change an individual score.
 
 `0.3.0` live readings that motivated `0.3.1` included Jealous Type at 42 and 62, Paint The Town Red at 28, Agora Hills at 59, and Get Into It (Yuh) at 8.5, all on passages that listening called strong. Those figures are evidence about `0.3.0`. They are not target scores.
 

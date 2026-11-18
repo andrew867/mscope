@@ -218,6 +218,7 @@ def _capture_runtime_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--pretty", action="store_true")
     parser.add_argument("--refresh", type=float, default=8.0, help="Visual updates per second, clamped to 4-10")
+    parser.add_argument("--debug", action="store_true", help="Add one live row for event strength, gap slowdown, and attack time")
 
 
 def cmd_version(args: argparse.Namespace) -> int:
@@ -309,6 +310,7 @@ def cmd_live(args: argparse.Namespace) -> int:
         plain=args.plain,
         pretty=args.pretty,
         refresh_hz=args.refresh,
+        debug=bool(args.debug),
         **log_options,
     )
     return 0
@@ -339,6 +341,7 @@ def cmd_loopback(args: argparse.Namespace) -> int:
         plain=args.plain,
         pretty=args.pretty,
         refresh_hz=args.refresh,
+        debug=bool(args.debug),
         **log_options,
     )
     return 0

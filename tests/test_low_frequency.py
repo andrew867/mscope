@@ -16,6 +16,7 @@ from mscope.analysis.scbi import (
     SCBI_V02_VERSION,
     SCBI_V03_VERSION,
     SCBI_V031_VERSION,
+    SCBI_V032_VERSION,
     compute_scbi,
     compute_scbi_v02,
 )
@@ -103,7 +104,8 @@ def test_synthetic_bass_character_separates_deep_sub_from_ordinary_bass():
     punch = _analyze(*_mono(_mix((70, 0.45), (1000, 0.08))))
     body = _analyze(*_mono(_mix((100, 0.45), (1000, 0.08))))
     broad = _analyze(*_mono(_mix((25, 0.12), (40, 0.12), (55, 0.12), (75, 0.12), (100, 0.12), (1000, 0.05))))
-    assert deep["scbi"]["version"] == SCBI_V031_VERSION
+    assert deep["scbi"]["version"] == SCBI_V032_VERSION
+    assert deep["scbi_v031"]["version"] == SCBI_V031_VERSION
     assert deep["scbi_legacy"]["version"] == SCBI_V03_VERSION
     assert deep["scbi"]["score"] > 55.0
     assert punch["scbi"]["score"] < deep["scbi"]["score"] - 15.0

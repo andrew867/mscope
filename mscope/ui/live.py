@@ -99,6 +99,8 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     rows: list[RenderableType] = [header, body, bands, _LevelsLine(state)]
     if columns >= LF_LINE_MIN_WIDTH:
         rows.append(_LowFrequencyLine(state))
+        if state.get("scbi_debug"):
+            rows.append(_AttackDebugLine(state))
     rows.extend((notes, counters))
     return Panel(Group(*rows), title="MSCOPE", border_style="white")
 
@@ -206,6 +208,23 @@ class _LowFrequencyLine:
             )
         )
         yield Text(text, no_wrap=True, overflow="ellipsis")
+
+
+class _AttackDebugLine:
+    """Compact attack diagnostics. Normal live mode does not render this row."""
+
+    def __init__(self, state: dict) -> None:
+        self.state = state
+
+    def __rich_console__(self, console, options):
+        block = self.state.get("scbi_attack") or {}
+        strength = block.get("recent_event_strength")
+        slowdown = block.get("gap_attack_slowdown")
+        tau = block.get("attack_tau_effective")
+        ev = "—" if strength is None else f"{float(strength):.2f}"
+        gap = "—" if slowdown is None else f"GAPx{float(slowdown):.2f}"
+        atk = "—" if tau is None else f"{float(tau):.1f}s"
+        yield Text(f"EV {ev}  {gap}  ATK {atk}", no_wrap=True, overflow="ellipsis")
 
 
 def _db(band) -> str:

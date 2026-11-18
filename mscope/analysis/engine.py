@@ -259,6 +259,7 @@ class StreamingAnalyzer:
             "experimental_mono_translation_index": index,
             "low_frequency": low_frequency,
             "scbi": None if self.temporal is None else self.temporal.file_score(),
+            "scbi_v031": None if self.temporal is None else self.temporal.file_v031(),
             "scbi_legacy": None
             if self.temporal is None or not INCLUDE_SCBI_LEGACY
             else self.temporal.legacy_score(),

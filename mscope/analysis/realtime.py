@@ -51,13 +51,14 @@ def run_realtime(
     label: str | None = None,
     log_queue_size: int = 8,
     log_stall_seconds: float = 0.0,
+    debug: bool = False,
 ) -> dict:
     capture.probe()
     ring = RingBuffer(max(int(capture.sample_rate * 4), 8192), capture.channels)
     analyzer = StreamingAnalyzer(config, capture.sample_rate, capture.channels)
     display_config = config.with_updates(lufs=False, true_peak=False, include_timeline=False)
     stop = threading.Event()
-    state: dict = {"snapshot": _waiting(capture)}
+    state: dict = {"snapshot": _waiting(capture), "scbi_debug": bool(debug)}
     lock = threading.Lock()
     jsonl = open(jsonl_path, "w", encoding="utf-8") if jsonl_path else None
     live_log = None
@@ -212,6 +213,7 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
             )
             with lock:
                 snapshot["scbi_reset_until"] = state.get("scbi_reset_until")
+                snapshot["scbi_debug"] = bool(state.get("scbi_debug"))
                 state["snapshot"] = snapshot
             if meter is not None and live_log is not None:
                 for interval in meter.push(left, right):
@@ -334,6 +336,11 @@ def _snapshot(
     model["scbi_temporal"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.compact()
     model["scbi_now"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.instant().get("spectral_character")
     model["scbi_programme"] = None if getattr(analyzer, "temporal", None) is None else analyzer.temporal.programme_view()
+    model["scbi_attack"] = None if current is None else {
+        "recent_event_strength": current.get("recent_event_strength"),
+        "gap_attack_slowdown": current.get("gap_attack_slowdown"),
+        "attack_tau_effective": current.get("attack_tau_effective"),
+    }
     model["scbi_reset_until"] = None
     recent_l, recent_r = history.last(min(instant, history.count))
     model["correlation_instant"] = correlation(recent_l, recent_r)

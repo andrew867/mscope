@@ -9,10 +9,16 @@ the programme is still active.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from mscope.analysis.events import (
+    attack_context,
+    attack_tau_effective,
+    measure_event,
+    public_event,
+)
 from mscope.analysis.scbi import (
     ACTIVITY_ENTER_DBFS,
     ACTIVITY_EXIT_DBFS,
@@ -50,6 +56,7 @@ from mscope.analysis.scbi import (
     RELEASE_TAU_HOLD,
     RELEASE_TAU_SLOW,
     RELEASE_TAU_SUSTAINED,
+    RECURRENCE_SECONDS,
     RISE_MODERATE,
     RISE_NOW_WEIGHT,
     RISE_OCCUPANCY_ANCHORS,
@@ -59,6 +66,7 @@ from mscope.analysis.scbi import (
     RISE_PHRASE_ANCHORS,
     RISE_STRONG,
     SCBI_V031_VERSION,
+    SCBI_V032_VERSION,
     SCBI_V03_VERSION,
     STRONG_OCCUPANCY_ANCHORS,
     TARGET_P25_WEIGHT,
@@ -70,6 +78,7 @@ from mscope.analysis.scbi import (
     WARMUP_MIN_SECONDS,
     frame_bass_character,
     scbi_v031_metadata,
+    scbi_v032_metadata,
     scbi_v03_metadata,
     spatial_stability_from_bands,
     spectral_character,
@@ -94,6 +103,13 @@ class _Hop:
     envelope: float
     phrase: float
     evidence: float
+    evidence_v031: float = 0.0
+    full_energy: float = 0.0
+    e_20_40: float = 0.0
+    e_40_60: float = 0.0
+    e_60_80: float = 0.0
+    e_80_120: float = 0.0
+    e_120_250: float = 0.0
 
 
 class BassTemporal:
@@ -168,22 +184,29 @@ class BassTemporal:
             [hop.energy for hop in self._hops[-_evidence_count(self.hop_seconds) + 1 :]] + [hop_energy],
             [hop.envelope for hop in self._hops[-width + 1 :]] + [envelope],
         )
-        self._apply_measurement(measured)
-        self._hops.append(
-            _Hop(
-                frame=float(frame),
-                spectral=float(spectral),
-                spatial=stability,
-                energy=hop_energy,
-                segment=self._segment,
-                share=0.0 if share is None else float(share),
-                deep_presence=float(_components.get("deep_sub_presence") or 0.0),
-                deepest_presence=float(_components.get("deepest_sub_presence") or 0.0),
-                envelope=envelope,
-                phrase=_envelope_persistence(recent),
-                evidence=self._evidence,
-            )
+        pending = _Hop(
+            frame=float(frame),
+            spectral=float(spectral),
+            spatial=stability,
+            energy=hop_energy,
+            segment=self._segment,
+            share=0.0 if share is None else float(share),
+            deep_presence=float(_components.get("deep_sub_presence") or 0.0),
+            deepest_presence=float(_components.get("deepest_sub_presence") or 0.0),
+            envelope=envelope,
+            phrase=_envelope_persistence(recent),
+            evidence=self._evidence,
+            evidence_v031=self._evidence_v031,
+            full_energy=0.0 if full_energy is None else float(full_energy),
+            e_20_40=_slice_energy(low_frequency, "20-40"),
+            e_40_60=_slice_energy(low_frequency, "40-60"),
+            e_60_80=_slice_energy(low_frequency, "60-80"),
+            e_80_120=_slice_energy(low_frequency, "80-120"),
+            e_120_250=_slice_energy(low_frequency, "120-250"),
         )
+        self._advance_events(pending)
+        self._apply_measurement(measured, pending)
+        self._hops.append(replace(pending, evidence=self._evidence, evidence_v031=self._evidence_v031))
 
     def _clear_evidence(self) -> None:
         self._evidence = 0.0
@@ -193,20 +216,50 @@ class BassTemporal:
         self._fall = 0.0
         self._attack_tau = ATTACK_TAU_WEAK
         self._release_tau = RELEASE_TAU_HOLD
+        self._evidence_v031 = 0.0
+        self._positive_v031 = 0.0
+        self._negative_v031 = 0.0
+        self._attack_base = ATTACK_TAU_WEAK
+        self._attack_effective = ATTACK_TAU_WEAK
+        self._release_tau_v031 = RELEASE_TAU_HOLD
+        self._gap_slowdown = 1.0
+        self._boost = 1.0
+        self._event_diag = _empty_event_diag()
         self._target: float | None = None
         self._character: float | None = None
         self._spatial_window: float | None = None
         self._occupancy_factor: float | None = None
+        self._reset_event_tracker()
 
-    def _apply_measurement(self, measured: dict) -> None:
+    def _apply_measurement(self, measured: dict, pending: _Hop) -> None:
         self._character = measured["character"]
         self._spatial_window = measured["spatial"]
         self._occupancy_factor = measured["occupancy_factor"]
         self._rise = measured["rise"]
         target = measured["target"]
         self._target = target
+        self._event_diag = self._attack_context(pending)
         if target is None:
             return
+        frozen = _evidence_step(
+            self._evidence_v031,
+            self._positive_v031,
+            self._negative_v031,
+            target,
+            measured["rise"],
+            self.hop_seconds,
+        )
+        self._evidence_v031 = frozen["evidence"]
+        self._positive_v031 = frozen["positive_seconds"]
+        self._negative_v031 = frozen["negative_seconds"]
+        self._attack_base = frozen["attack_tau"]
+        self._release_tau_v031 = frozen["release_tau"]
+        effective = attack_tau_effective(
+            self._attack_base,
+            self._event_diag["gap_attack_slowdown"],
+            self._event_diag["event_strength_boost"],
+        )
+        self._attack_effective = effective
         stepped = _evidence_step(
             self._evidence,
             self._positive_seconds,
@@ -214,6 +267,7 @@ class BassTemporal:
             target,
             measured["rise"],
             self.hop_seconds,
+            attack_override=effective,
         )
         self._evidence = stepped["evidence"]
         self._positive_seconds = stepped["positive_seconds"]
@@ -258,8 +312,59 @@ class BassTemporal:
         """Programme estimate after the whole song, plus the path of that estimate."""
         scored = self._headline()
         scored["rolling"] = _distribution(self._trajectory())
-        scored["calibration"] = scbi_v031_metadata()
+        scored["calibration"] = scbi_v032_metadata()
+        scored["events"] = self.event_records()
         return scored
+
+    def file_v031(self) -> dict:
+        """Frozen SCBI 0.3.1. Same targets and the same release, without event attack."""
+        seconds = self.active_seconds
+        score = None
+        if self._hops and seconds + 1e-9 >= PROGRAMME_WARMUP_SECONDS:
+            score = clamp(100.0 * self._evidence_v031, 0.0, 100.0)
+        return {
+            "version": SCBI_V031_VERSION,
+            "role": "frozen",
+            "experimental": True,
+            "score": score,
+            "warming": seconds + 1e-9 < PROGRAMME_SECONDS,
+            "rise_confidence": None if not self._hops else self._rise,
+            "positive_evidence_seconds": None if not self._hops else self._positive_v031,
+            "negative_evidence_seconds": None if not self._hops else self._negative_v031,
+            "attack_tau_seconds": None if not self._hops else self._attack_base,
+            "release_tau_seconds": None if not self._hops else self._release_tau_v031,
+            "rolling": _distribution(self._trajectory("evidence_v031")),
+            "calibration": scbi_v031_metadata(),
+        }
+
+    def event_records(self) -> list[dict]:
+        """Qualifying events, including one that is still open at the end of the file."""
+        records = [public_event(event) for event in self._closed_events]
+        if self._ev_active:
+            hops = self._hops[self._ev_start : self._ev_end]
+            if hops:
+                records.append(
+                    public_event(
+                        measure_event(
+                            hops,
+                            self.hop_seconds,
+                            gap_before_hops=self._ev_gap_before,
+                            start=self._ev_start,
+                            end=self._ev_end,
+                        )
+                    )
+                )
+        return records
+
+    def score_at(self, seconds: float, *, frozen: bool = False) -> float | None:
+        """Evidence score at an active-programme time. Null before the warmup."""
+        if not self._hops:
+            return None
+        index = min(len(self._hops) - 1, max(0, int(round(seconds / self.hop_seconds)) - 1))
+        if (index + 1) * self.hop_seconds + 1e-9 < PROGRAMME_WARMUP_SECONDS:
+            return None
+        field = "evidence_v031" if frozen else "evidence"
+        return clamp(100.0 * getattr(self._hops[index], field), 0.0, 100.0)
 
     def file_programme(self) -> dict:
         """Slow statistics for the whole song."""
@@ -413,6 +518,7 @@ class BassTemporal:
     def _headline(self) -> dict:
         seconds = self.active_seconds
         base = _empty_programme(seconds, seconds)
+        base["version"] = SCBI_V032_VERSION
         base.update(self._evidence_diagnostics())
         if not self._hops or seconds + 1e-9 < PROGRAMME_WARMUP_SECONDS:
             return base
@@ -430,6 +536,14 @@ class BassTemporal:
             "negative_evidence_seconds": None if not self._hops else self._negative_seconds,
             "attack_tau_seconds": None if not self._hops else self._attack_tau,
             "release_tau_seconds": None if not self._hops else self._release_tau,
+            "attack_tau_base": None if not self._hops else self._attack_base,
+            "attack_tau_effective": None if not self._hops else self._attack_effective,
+            "gap_attack_slowdown": None if not self._hops else self._event_diag["gap_attack_slowdown"],
+            "event_strength_boost": None if not self._hops else self._event_diag["event_strength_boost"],
+            "recent_event_strength": None if not self._hops else self._event_diag["recent_event_strength"],
+            "recent_event_strength_p75": None if not self._hops else self._event_diag["recent_event_strength_p75"],
+            "recent_event_rate_hz": None if not self._hops else self._event_diag["recent_event_rate_hz"],
+            "recent_gap_median_seconds": None if not self._hops else self._event_diag["recent_gap_median_seconds"],
             "track_boundary_armed": self._boundary_armed,
             "spectral_character": self._character,
             "spatial_stability": self._spatial_window,
@@ -439,7 +553,7 @@ class BassTemporal:
             "target": self._target,
         }
 
-    def _trajectory(self) -> list[float]:
+    def _trajectory(self, field: str = "evidence") -> list[float]:
         """Evidence-state scores along the song. The final state is the file score."""
         if not self._hops:
             return []
@@ -447,8 +561,80 @@ class BassTemporal:
         minimum = max(1, int(round(PROGRAMME_WARMUP_SECONDS / self.hop_seconds)))
         scores = []
         for end in range(minimum, len(self._hops) + 1, stride):
-            scores.append(float(clamp(100.0 * self._hops[end - 1].evidence, 0.0, 100.0)))
+            scores.append(float(clamp(100.0 * getattr(self._hops[end - 1], field), 0.0, 100.0)))
         return scores
+
+    def _reset_event_tracker(self) -> None:
+        self._closed_events: list[dict] = []
+        self._ev_active = False
+        self._ev_start = 0
+        self._ev_end = 0
+        self._ev_segment = None
+        self._ev_armed = False
+        self._ev_gap = 0
+        self._ev_just_closed = False
+        self._ev_gap_before = None
+
+    def _advance_events(self, hop: _Hop) -> None:
+        """One step of the bass-event detector. The hop is not stored yet."""
+        index = len(self._hops)
+        value = float(hop.spectral)
+        current = hop.segment
+        if self._ev_active and current == self._ev_segment and value >= EVENT_HOLD:
+            self._ev_end = index + 1
+            return
+        if self._ev_active:
+            self._closed_events.append(
+                measure_event(
+                    self._hops[self._ev_start : self._ev_end],
+                    self.hop_seconds,
+                    gap_before_hops=self._ev_gap_before,
+                    start=self._ev_start,
+                    end=self._ev_end,
+                )
+            )
+            self._ev_active = False
+            self._ev_armed = True
+            self._ev_gap = 0
+            self._ev_just_closed = True
+        if self._ev_segment is None or current != self._ev_segment:
+            self._ev_armed = False
+            self._ev_gap = 0
+            self._ev_just_closed = False
+            self._ev_segment = current
+        if self._ev_armed:
+            if self._ev_just_closed:
+                self._ev_just_closed = False
+            else:
+                self._ev_gap += 1
+        if value >= EVENT_START:
+            self._ev_gap_before = self._ev_gap if self._ev_armed and self._ev_gap > 0 else None
+            self._ev_active = True
+            self._ev_start = index
+            self._ev_end = index + 1
+            self._ev_segment = current
+            self._ev_armed = False
+            self._ev_gap = 0
+        else:
+            self._ev_segment = current
+
+    def _attack_context(self, pending: _Hop) -> dict:
+        index = len(self._hops)
+        window = max(1, int(round(RECURRENCE_SECONDS / self.hop_seconds)))
+        earliest = index - window
+        recent = [event for event in self._closed_events if event["end_hop"] - 1 >= earliest]
+        if self._ev_active:
+            hops = self._hops[self._ev_start :] + [pending]
+            recent.append(
+                measure_event(
+                    hops,
+                    self.hop_seconds,
+                    gap_before_hops=self._ev_gap_before,
+                    start=self._ev_start,
+                    end=index + 1,
+                )
+            )
+        return attack_context(recent, active_seconds=self.active_seconds + self.hop_seconds, window_seconds=RECURRENCE_SECONDS)
 
 
 def _score_window(hops: list[_Hop], hop_seconds: float, *, total_active: float) -> dict:
@@ -715,9 +901,14 @@ def _evidence_step(
     strong: float = ATTACK_TAU_STRONG,
     moderate: float = ATTACK_TAU_MODERATE,
     weak: float = ATTACK_TAU_WEAK,
+    attack_override: float | None = None,
 ) -> dict:
-    """Move the evidence state toward the measured target. Not a mean of scores."""
-    attack = _attack_tau(rise, strong, moderate, weak)
+    """Move the evidence state toward the measured target. Not a mean of scores.
+
+    ``attack_override`` is the 0.3.2 effective tau. Leaving it unset is the
+    frozen 0.3.1 attack. Release never reads the override.
+    """
+    attack = _attack_tau(rise, strong, moderate, weak) if attack_override is None else float(attack_override)
     if target + CONTRARY_MARGIN >= evidence:
         negative = 0.0
         positive += dt
@@ -1319,6 +1510,25 @@ def _fill(seconds: float) -> float:
     if ratio > 1.0:
         return 1.0
     return float(ratio)
+
+
+def _empty_event_diag() -> dict:
+    return {
+        "recent_event_strength": None,
+        "recent_event_strength_p75": None,
+        "recent_event_rate_hz": None,
+        "recent_gap_median_seconds": None,
+        "gap_attack_slowdown": 1.0,
+        "event_strength_boost": 1.0,
+        "recurrence_confidence": 0.0,
+        "qualifying_event_count": 0,
+    }
+
+
+def _slice_energy(low_frequency: dict | None, label: str) -> float:
+    band = ((low_frequency or {}).get("bands") or {}).get(label) or {}
+    value = finite(band.get("stereo_energy"))
+    return 0.0 if value is None else float(value)
 
 
 def _fullband(left: np.ndarray, right: np.ndarray) -> tuple[float | None, float | None]:

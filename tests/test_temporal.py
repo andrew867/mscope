@@ -1,4 +1,4 @@
-"""SCBI 0.3.1 keeps rhythmic bass, and SCBI 0.3.0 stays reproducible."""
+"""SCBI 0.3.2 keeps rhythmic bass, and SCBI 0.3.0 stays reproducible."""
 
 from __future__ import annotations
 
