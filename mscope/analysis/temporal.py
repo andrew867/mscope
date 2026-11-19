@@ -143,24 +143,27 @@ class BassTemporal:
         self._boundary_armed = False
         self._clear_evidence()
 
-    def observe(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
+    def observe(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> bool:
+        """Record one hop. True when this hop starts a new programme after the silence boundary."""
         full_energy, full_rms = _fullband(raw_left, raw_right)
         if not self._gate(full_rms):
             self._silence_seconds += self.hop_seconds
             if self.boundary_silence_seconds > 0.0 and self._silence_seconds + 1e-9 >= self.boundary_silence_seconds:
                 self._boundary_armed = True
-            return
+            return False
+        restarted = False
         if self._boundary_armed:
             self._hops.clear()
             self._clear_evidence()
             self._segment += 1
             self._boundary_armed = False
+            restarted = True
         self._silence_seconds = 0.0
         low_frequency = _low_frequency(edges, full_rms, full_energy, self.silence_amplitude, self.clip_threshold)
         frame = frame_bass_character(low_frequency)
         spectral, _components = spectral_character(low_frequency)
         if frame is None or spectral is None or low_frequency is None:
-            return
+            return restarted
         spatial = spatial_stability_from_bands(
             _spatial_bands(edges, full_rms, self.silence_amplitude, self.clip_threshold)
         )
@@ -207,6 +210,7 @@ class BassTemporal:
         self._advance_events(pending)
         self._apply_measurement(measured, pending)
         self._hops.append(replace(pending, evidence=self._evidence, evidence_v031=self._evidence_v031))
+        return restarted
 
     def _clear_evidence(self) -> None:
         self._evidence = 0.0

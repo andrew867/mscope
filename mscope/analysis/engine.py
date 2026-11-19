@@ -52,6 +52,7 @@ class StreamingAnalyzer:
         boundary_silence_seconds: float | None = None,
         loudness_setup=None,
         measure_loudness_true_peak: bool = True,
+        follow_track_boundary: bool = False,
     ) -> None:
         if sample_rate <= 0:
             raise ValueError("Sample rate must be positive")
@@ -59,6 +60,9 @@ class StreamingAnalyzer:
         self.sample_rate = int(sample_rate)
         self.channels_in = int(channels_in)
         self.channel_mode = "stereo"
+        # Live playback restarts the integrated fold when a silence boundary
+        # opens the next track. A file stays one programme across its own gaps.
+        self.follow_track_boundary = bool(follow_track_boundary)
         self.energy = EnergyAccumulator(db_to_amplitude(config.silence_dbfs), config.clip_threshold)
         self.last_level_hop: dict = {}
         # The rolling live view passes track_levels=False. It reuses hop sums from
@@ -134,6 +138,13 @@ class StreamingAnalyzer:
         self._window_pahf: list[float] = []
         self._window_hf: list[float] = []
         self._window_hf_delta: list[float] = []
+
+    def _reset_track_spectrum(self) -> None:
+        """Drop the integrated fold at a live track boundary. Loudness stays."""
+        self.welch.reset()
+        if self.levels is not None:
+            self.levels.reset()
+        self._reset_window_stats()
 
     def _observe_window_hop(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
         """Keep one level hop. Every 1 s after the first 3 s, score that window."""
@@ -259,6 +270,12 @@ class StreamingAnalyzer:
             raise RuntimeError("Analyzer is already finalized")
         if left.shape != right.shape:
             raise ValueError("Left and right must have the same number of samples")
+        if (
+            self.follow_track_boundary
+            and self.temporal is not None
+            and self.temporal._boundary_armed
+        ):
+            self._reset_track_spectrum()
         self.energy.push(left, right)
         self.last_level_hop = {} if self.levels is None else self.levels.push(left, right)
         if self.levels is not None:

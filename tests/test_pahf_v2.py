@@ -345,6 +345,46 @@ def test_old_records_derive_static_fields_without_inventing_the_tail(tmp_path):
     assert refreshed["pahf_v2"] == pytest.approx(complete["pahf_v2"])
 
 
+def test_silence_blanks_pahf2_and_the_next_track_starts_clean():
+    from tests.test_fold import _live_snapshot
+
+    loss_l, loss_r = _hf_pair(4.0, loss_db=-4.0)
+    silence = np.zeros(int(3.5 * RATE))
+    snap = _live_snapshot(np.concatenate([loss_l, silence]), np.concatenate([loss_r, silence]))
+    text = render_text(snap, width=120)
+    assert "PAHF2 —" in text
+    assert "STATIC —" in text
+    assert "DYN —" in text
+    assert snap["mono_fold_programme"].get("pahf") is None
+    assert snap["mono_fold"].get("pahf") is None
+
+    config = _pcm_config()
+    live = StreamingAnalyzer(config, RATE, measure_loudness_true_peak=False, follow_track_boundary=True)
+    live.process(loss_l, loss_r)
+    first = live.programme_mono_fold()
+    assert first["pahf_v2"] > 0.5
+    live.process(np.zeros(int(2.4 * RATE)), np.zeros(int(2.4 * RATE)))
+    held = live.programme_mono_fold()
+    assert held["pahf_v2"] == pytest.approx(first["pahf_v2"], abs=0.05)
+    flat = _broadband(4.0)
+    live.process(flat, flat.copy())
+    restarted = live.programme_mono_fold()
+    assert restarted["pahf_v2"] == pytest.approx(0.0, abs=0.3)
+    assert restarted["pahf"] == pytest.approx(0.0, abs=0.15)
+
+    paused = StreamingAnalyzer(config, RATE, measure_loudness_true_peak=False, follow_track_boundary=True)
+    paused.process(loss_l, loss_r)
+    paused.process(np.zeros(int(RATE)), np.zeros(int(RATE)))
+    paused.process(loss_l, loss_r)
+    assert paused.programme_mono_fold()["mono_hf_delta_window_valid_count"] > 4
+
+    filed = StreamingAnalyzer(config, RATE, measure_loudness_true_peak=False)
+    filed.process(loss_l, loss_r)
+    filed.process(np.zeros(int(2.4 * RATE)), np.zeros(int(2.4 * RATE)))
+    filed.process(flat, flat.copy())
+    assert filed.programme_mono_fold()["pahf_v2"] > restarted["pahf_v2"] + 0.4
+
+
 def test_live_line_keeps_version_1_and_adds_the_session_score():
     state = {
         "header": "fold",

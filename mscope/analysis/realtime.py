@@ -71,6 +71,7 @@ def run_realtime(
         capture.channels,
         loudness_setup=loudness_setup,
         measure_loudness_true_peak=measure_loudness_true_peak,
+        follow_track_boundary=True,
     )
     analyzer.loudness_context = "live"
     display_config = config.with_updates(lufs=False, true_peak=False, include_timeline=False)
@@ -448,6 +449,8 @@ def _snapshot(
         model["telemetry_dropped"] = dropped
         model["telemetry_errors"] = errors
     model["mono_fold_programme"] = analyzer.programme_mono_fold()
+    if window_silent:
+        _blank_fold_readout(model)
     if analyzer.loudness is not None:
         model["loudness"] = interpret(analyzer.loudness.display_measurement(), analyzer.loudness_setup, context="live")
         if window_silent:
@@ -467,6 +470,12 @@ def _window_fold(report: dict, levels: dict) -> dict:
     fold["pahf_scope"] = "window"
     fold["pahf_origin"] = "original"
     return fold
+
+
+def _blank_fold_readout(model: dict) -> None:
+    """Blank both fold lines. The stored programme waits for the track boundary."""
+    model["mono_fold"] = {"pahf": None}
+    model["mono_fold_programme"] = {"pahf": None}
 
 
 def _clear_programme_readout(model: dict) -> None:
