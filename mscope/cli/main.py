@@ -17,10 +17,12 @@ from mscope.analysis.batch import (
     DEFAULT_INCLUDE,
     default_report_dir,
     discover_files,
+    inspect_batch,
     report_path_for,
     run_batch,
     status_path_for,
 )
+from mscope.analysis.completeness import count_actions, format_plan, format_result
 from mscope.analysis.compare import compare_reports
 from mscope.analysis.file import analyze_file
 from mscope.analysis.realtime import run_realtime
@@ -171,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
             '  mscope batch "D:\\Music\\Test Set" --workers 4 --no-recursive\n'
             "  mscope batch ./music --overwrite\n"
             "  mscope batch ./music --dry-run\n"
+            "  mscope batch ./music --backfill-missing --dry-run\n"
         ),
     )
     batch.add_argument("path", help="Folder to scan. mscope.status.json is written here.")
@@ -186,11 +189,16 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument(
         "--resume",
         action="store_true",
-        help="Accepted for compatibility. Completed tracks in mscope.status.json are skipped unless --overwrite is set.",
+        help="Skip complete compatible records, analyze new files, and repair incomplete outputs. This is the default unless --overwrite is set.",
+    )
+    batch.add_argument(
+        "--backfill-missing",
+        action="store_true",
+        help="Fill measurements the current analyzer can add. Valid measurements stay when their algorithm has not changed. Resume already does this.",
     )
     batch.add_argument("--overwrite", action="store_true", help="Analyze every file again and replace its report")
     batch.add_argument("--summary", default=None, help="Summary JSON path (default: <report-dir>/mscope-summary.json)")
-    batch.add_argument("--dry-run", action="store_true", help="List the files that would be analyzed")
+    batch.add_argument("--dry-run", action="store_true", help="Classify each file and write nothing")
     batch.add_argument("--quiet", "-q", action="store_true", help="Hide per-file progress")
     batch.set_defaults(func=cmd_batch)
 
@@ -462,9 +470,19 @@ def cmd_batch(args: argparse.Namespace) -> int:
         print(f"report_dir: {report_dir}")
         print(f"status: {status_path}")
         print(f"summary: {summary_path}")
-        for audio in files:
-            print(f"file: {audio}")
-            print(f"report: {report_path_for(root, audio, report_dir)}")
+        inspection = inspect_batch(
+            root,
+            config,
+            files,
+            report_dir,
+            resume=not args.overwrite,
+            overwrite=bool(args.overwrite),
+        )
+        print(format_plan(len(files), count_actions([item.action for _relative, item in inspection])))
+        for relative, decision in inspection:
+            print(f"{decision.action} {relative}")
+            print(f"file: {root / relative}")
+            print(f"report: {report_path_for(root, root / relative, report_dir)}")
         return 0
     if not args.quiet:
         print(f"files: {len(files)}", file=sys.stderr)
@@ -474,10 +492,10 @@ def cmd_batch(args: argparse.Namespace) -> int:
     def on_result(result: dict, done: int, total: int) -> None:
         if args.quiet:
             return
+        action = result.get("action") or ("SKIP" if result.get("skipped") else "NEW")
         if result.get("ok"):
-            skipped = " skipped" if result.get("skipped") else ""
             print(
-                f"[{done}/{total}] ok {result.get('relative_path')} mid={result.get('mid_percent')}{skipped}",
+                f"[{done}/{total}] {action} {result.get('relative_path')} mid={result.get('mid_percent')}",
                 file=sys.stderr,
             )
         else:
@@ -497,6 +515,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         summary_path=summary_path,
         resume=not args.overwrite,
         overwrite=args.overwrite,
+        backfill_missing=True,
         on_result=on_result,
         loudness_setup=_loudness_setup(args),
         measure_loudness_true_peak=_measure_loudness_true_peak(args),
@@ -520,6 +539,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
     print(f"status: {batch['status_path']}")
     print(f"report_dir: {batch['report_dir']}")
     print(f"summary: {summary_path}")
+    print(format_result(batch.get("actions") or {}))
     if batch.get("interrupted"):
         print("state: interrupted")
         print("resume: run the same command again. Finished tracks are skipped.")

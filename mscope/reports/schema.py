@@ -164,9 +164,25 @@ REPORT_SCHEMA = {
             "description": (
                 "Descriptive frequency-dependent mono fold-down attenuation, built from the existing "
                 "per-band measurements. pahf is the version-1 derived descriptor "
-                "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2. "
+                "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2, taken from programme-integrated "
+                "linear energy rather than an average of window values. "
                 "Optional. Not a 0 to 100 index and not part of the configuration hash. "
                 "Schema version stays 1.0."
+            ),
+        },
+        "analysis_components": {
+            "type": "object",
+            "description": (
+                "Whether spectral, mono fold, PAHF, loudness, and dynamics measurements are present. "
+                "Optional on records written before this metadata existed. Not part of the configuration hash."
+            ),
+        },
+        "metric_versions": {
+            "type": "object",
+            "description": (
+                "Algorithm identity for PAHF, mono fold, the experimental score, and loudness. "
+                "Optional on older records. A missing PAHF version is inferred as version 1 when the stored "
+                "value matches that formula. Not part of the configuration hash."
             ),
         },
         "metadata": {

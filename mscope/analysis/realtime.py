@@ -206,7 +206,7 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
             analyzer.channel_mode = mode
             with lock:
                 if state.pop("reset_scbi", False):
-                    analyzer.reset_scbi_history()
+                    analyzer.reset_programme()
                     state["scbi_reset_until"] = time.monotonic() + 3.0
                 if state.pop("reset_loudness", False) and analyzer.loudness is not None:
                     analyzer.loudness.reset()
@@ -315,6 +315,7 @@ def _snapshot(
     # Levels stay on the session analyzer. Rebuilding them here would filter
     # the whole rolling window on every hop and crowd the capture ring.
     view = StreamingAnalyzer(display_config, capture.sample_rate, capture.channels, track_levels=False)
+    view.integration_scope = "window"
     view.channel_mode = analyzer.channel_mode
     view.process(left, right)
     report = view.build_report({"kind": capture.kind, "decoder": "capture", "path": None, "sha256": None})
@@ -380,6 +381,7 @@ def _snapshot(
         dropped, errors = live_log.counters()
         model["telemetry_dropped"] = dropped
         model["telemetry_errors"] = errors
+    model["mono_fold_programme"] = analyzer.programme_mono_fold()
     if analyzer.loudness is not None:
         model["loudness"] = interpret(analyzer.loudness.measurement(), analyzer.loudness_setup, context="live")
         if window_silent:
@@ -568,7 +570,7 @@ def _stop_capture(capture, timeout: float = 0.75) -> None:
 
 
 def _watch_reset(stop: threading.Event, state: dict, lock: threading.Lock, terminal: _TerminalInput) -> None:
-    """Queue a programme reset when the operator presses R. DSP stays on its own thread."""
+    """Queue a programme reset when the operator presses R. L resets loudness only."""
     if not terminal.activate():
         return
     try:

@@ -20,9 +20,17 @@ from pathlib import Path
 
 from mscope import EXPERIMENTAL_FORMULA_VERSION, SCHEMA_VERSION, __version__
 from mscope.analysis.aggregate import slim_report
-from mscope.analysis.file import analyze_file
+from mscope.analysis.completeness import (
+    count_actions,
+    decide,
+    derive_report,
+    mark_recomputed,
+    report_is_current,
+    stamp_components,
+    validate_report,
+)
+from mscope.analysis.file import analyze_file, loudness_for_file
 from mscope.analysis.interrupt import InterruptGuard
-from mscope.dsp.chromaprint_stream import chromaprint_status
 from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM
 from mscope.models.config import AnalysisConfig
 from mscope.reports.json_writer import read_json, write_json
@@ -84,6 +92,23 @@ def report_path_for(root: Path, audio: Path, report_dir: Path) -> Path:
     return report_dir / f"{relative}.mscope.json"
 
 
+def inspect_batch(root: Path, config: AnalysisConfig, files: list[Path], report_dir: Path, *, resume: bool = True, overwrite: bool = False) -> list[tuple[str, object]]:
+    """Classify each file. This reads result JSON and does not decode audio or write."""
+    previous = _load_status_files(status_path_for(root)) if resume and not overwrite else {}
+    found = []
+    for audio in files:
+        relative = Path(audio).relative_to(root).as_posix()
+        target = report_path_for(root, Path(audio), report_dir)
+        entry = None if overwrite or not resume else previous.get(relative)
+        found.append(
+            (
+                relative,
+                decide(Path(audio), target, config, entry, force_new=bool(overwrite or not resume)),
+            )
+        )
+    return found
+
+
 def run_batch(
     root: Path,
     config: AnalysisConfig,
@@ -99,6 +124,7 @@ def run_batch(
     on_result=None,
     loudness_setup=None,
     measure_loudness_true_peak: bool = True,
+    backfill_missing: bool = True,
 ) -> dict:
     root = Path(root).resolve()
     destination = Path(report_dir).resolve() if report_dir else default_report_dir(root).resolve()
@@ -112,17 +138,23 @@ def run_batch(
     for audio in files:
         relative = audio.relative_to(root).as_posix()
         target = report_path_for(root, audio, destination)
+        entry = None if overwrite or not resume else previous.get(relative)
         jobs.append(
             {
                 "audio": str(audio),
                 "relative_path": relative,
                 "report_path": str(target),
-                "resume": _can_skip(previous.get(relative), audio, config_hash, target),
+                "force_new": bool(overwrite or not resume),
+                "status_entry": entry,
                 "expected_hash": config_hash,
-                "finished_at": (previous.get(relative) or {}).get("finished_at"),
+                "finished_at": (entry or {}).get("finished_at"),
             }
         )
-    status = _new_status(root, destination, summary_path, config, config_hash, jobs, previous)
+    plan = [decide(Path(job["audio"]), Path(job["report_path"]), config, job["status_entry"], force_new=job["force_new"]) for job in jobs]
+    plan_counts = count_actions([item.action for item in plan])
+    status = _new_status(root, destination, summary_path, config, config_hash, jobs, previous, plan)
+    status["backfill_missing"] = bool(backfill_missing)
+    status["plan"] = plan_counts
     status["journal"] = str(journal_path)
     if overwrite:
         _reset_journal(journal_path)
@@ -201,6 +233,8 @@ def run_batch(
             "report_dir": str(destination),
             "status_path": str(status_path),
             "interrupted": interrupted,
+            "plan": plan_counts,
+            "actions": count_actions([item.get("action") or "" for item in results]),
             "results": results,
         }
     finally:
@@ -340,44 +374,83 @@ def _pid_alive(pid: int) -> bool:
 def _analyze_job(job: dict, config: AnalysisConfig, loudness_setup=None, measure_loudness_true_peak: bool = True) -> dict:
     report_path = Path(job["report_path"])
     relative = job["relative_path"]
-    if job["resume"] and report_path.is_file():
+    decision = decide(
+        Path(job["audio"]),
+        report_path,
+        config,
+        job.get("status_entry"),
+        force_new=bool(job.get("force_new")),
+    )
+    if decision.action == "FAIL":
+        return _failed(job, decision.reason, decision.action)
+    if decision.action == "SKIP":
         try:
             existing = read_json(report_path)
-        except Exception:
-            existing = None
-        if existing and _report_is_current(existing, job["expected_hash"]):
-            slim = slim_report(existing)
-            slim["report"] = str(report_path)
-            slim["relative_path"] = relative
-            slim["skipped"] = True
-            slim["ok"] = True
-            slim["finished_at"] = job.get("finished_at")
-            return slim
+        except Exception as exc:
+            return _failed(job, str(exc), "FAIL")
+        return _from_report(existing, report_path, relative, job.get("finished_at"), action="SKIP", skipped=True)
     try:
-        options = {}
-        if loudness_setup is not None:
-            options["loudness_setup"] = loudness_setup
-        if not measure_loudness_true_peak:
-            options["measure_loudness_true_peak"] = False
-        report = analyze_file(job["audio"], config, relative_path=relative, **options)
+        if decision.mode == "derive":
+            report = derive_report(read_json(report_path))
+        elif decision.mode == "loudness":
+            report = read_json(report_path)
+            report["loudness"] = loudness_for_file(
+                job["audio"],
+                loudness_setup,
+                measure_true_peak=measure_loudness_true_peak,
+            )
+            stamp_components(report)
+        elif decision.mode == "derive+loudness":
+            report = derive_report(read_json(report_path))
+            report["loudness"] = loudness_for_file(
+                job["audio"],
+                loudness_setup,
+                measure_true_peak=measure_loudness_true_peak,
+            )
+            stamp_components(report)
+        else:
+            report = _run_analysis(job, config, loudness_setup, measure_loudness_true_peak)
+            if decision.mode == "spectral":
+                mark_recomputed(report)
+        validate_report(report)
         write_json(report_path, report)
     except Exception as exc:
-        return {
-            "ok": False,
-            "skipped": False,
-            "path": job["audio"],
-            "relative_path": relative,
-            "filename": Path(job["audio"]).name,
-            "report": str(report_path),
-            "error": str(exc),
-        }
+        return _failed(job, str(exc), "FAIL")
+    return _from_report(report, report_path, relative, None, action=decision.action, skipped=False)
+
+
+def _run_analysis(job: dict, config: AnalysisConfig, loudness_setup, measure_loudness_true_peak: bool) -> dict:
+    options = {}
+    if loudness_setup is not None:
+        options["loudness_setup"] = loudness_setup
+    if not measure_loudness_true_peak:
+        options["measure_loudness_true_peak"] = False
+    return analyze_file(job["audio"], config, relative_path=job["relative_path"], **options)
+
+
+def _from_report(report: dict, report_path: Path, relative: str, finished_at, *, action: str, skipped: bool) -> dict:
     slim = slim_report(report)
     slim["report"] = str(report_path)
     slim["relative_path"] = relative
-    slim["skipped"] = False
+    slim["skipped"] = skipped
     slim["ok"] = True
     slim["error"] = None
+    slim["action"] = action
+    slim["finished_at"] = finished_at
     return slim
+
+
+def _failed(job: dict, error: str, action: str) -> dict:
+    return {
+        "ok": False,
+        "skipped": False,
+        "action": action,
+        "path": job["audio"],
+        "relative_path": job["relative_path"],
+        "filename": Path(job["audio"]).name,
+        "report": job["report_path"],
+        "error": error,
+    }
 
 
 def _load_status_files(path: Path) -> dict:
@@ -437,57 +510,16 @@ def _reset_journal(path: Path) -> None:
         os.fsync(handle.fileno())
 
 
-def _can_skip(entry: dict | None, audio: Path, config_hash: str, report_path: Path) -> bool:
-    if not entry or entry.get("state") != "ok":
-        return False
-    if entry.get("configuration_hash") != config_hash:
-        return False
-    if entry.get("analyzer_version") != __version__:
-        return False
-    if entry.get("formula_version") != EXPERIMENTAL_FORMULA_VERSION:
-        return False
-    if entry.get("schema_version") != SCHEMA_VERSION:
-        return False
-    if entry.get("fingerprint_algorithm") != FINGERPRINT_ALGORITHM or not entry.get("audio_fingerprint"):
-        return False
-    if not report_path.is_file() or not audio.is_file():
-        return False
-    stat = audio.stat()
-    if entry.get("size") != stat.st_size:
-        return False
-    return str(entry.get("mtime_ns")) == str(stat.st_mtime_ns)
-
-
 def _report_is_current(report: dict, expected_hash: str) -> bool:
-    if report.get("configuration_hash") != expected_hash:
-        return False
-    analyzer = report.get("analyzer") or {}
-    if analyzer.get("version") != __version__:
-        return False
-    source = report.get("source") or {}
-    fingerprint = source.get("audio_fingerprint") or {}
-    if fingerprint.get("algorithm") != FINGERPRINT_ALGORITHM or not fingerprint.get("value"):
-        return False
-    accounting = source.get("sample_accounting") or {}
-    if accounting.get("dropped_frames") != 0 or accounting.get("mode") != "synchronous":
-        return False
-    return _recording_fingerprint_ok(source.get("recording_fingerprint") or {})
+    return report_is_current(report, expected_hash)
 
 
-def _recording_fingerprint_ok(block: dict) -> bool:
-    if not chromaprint_status()["available"]:
-        return True
-    if block.get("algorithm") != "chromaprint":
-        return False
-    return bool(block.get("fingerprint")) or bool(block.get("error"))
-
-
-def _new_status(root, destination, summary_path, config: AnalysisConfig, config_hash: str, jobs: list[dict], previous: dict) -> dict:
+def _new_status(root, destination, summary_path, config: AnalysisConfig, config_hash: str, jobs: list[dict], previous: dict, plan: list) -> dict:
     now = _now()
     files = {}
-    for job in jobs:
+    for job, decision in zip(jobs, plan):
         relative = job["relative_path"]
-        if job["resume"]:
+        if decision.action == "SKIP":
             # Keep the finished entry from the first moment of this run. A crash
             # while the next new track is still being read must not forget it.
             entry = dict(previous.get(relative) or {})
@@ -495,6 +527,7 @@ def _new_status(root, destination, summary_path, config: AnalysisConfig, config_
             canonical = str(audio.resolve()) if audio.is_file() else job["audio"]
             entry["state"] = "ok"
             entry["skipped"] = True
+            entry["action"] = "SKIP"
             entry["path"] = canonical
             entry["canonical_path"] = canonical
             entry["report"] = job["report_path"]
@@ -503,6 +536,7 @@ def _new_status(root, destination, summary_path, config: AnalysisConfig, config_
         else:
             files[relative] = {
                 "state": "pending",
+                "action": decision.action,
                 "path": job["audio"],
                 "report": job["report_path"],
             }
@@ -554,6 +588,7 @@ def _note(status: dict, result: dict) -> None:
         "side_percent": result.get("side_percent"),
         "error": result.get("error"),
         "skipped": bool(result.get("skipped")),
+        "action": result.get("action"),
         "finished_at": finished,
     }
     if audio.is_file():

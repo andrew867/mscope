@@ -19,6 +19,7 @@ from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
 from mscope.dsp.levels import BandLevelTracker, attach_band_levels
 from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, apply_low_frequency_levels
+from mscope.analysis.completeness import stamp_components
 from mscope.dsp.fold import mono_fold_report
 from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
 from mscope.loudness.profiles import interpret, setup_from_names
@@ -90,6 +91,7 @@ class StreamingAnalyzer:
         self._timeline_cursor = 0
         self.loudness_setup = loudness_setup or setup_from_names("itu")
         self.loudness_context = "file"
+        self.integration_scope = "programme"
         self.loudness = (
             LoudnessMeter(self.sample_rate, measure_true_peak=bool(measure_loudness_true_peak))
             if config.lufs
@@ -99,9 +101,39 @@ class StreamingAnalyzer:
         self._closed = False
 
     def reset_scbi_history(self) -> None:
-        """Clear the programme memory. File boundaries do this by using a new analyzer."""
+        """Clear the programme score. File boundaries do this by using a new analyzer."""
         if self.temporal is not None:
             self.temporal.reset()
+
+    def reset_programme(self) -> None:
+        """Clear programme score, spectral accumulators, and integrated PAHF.
+
+        Loudness is a separate session. This does not call the loudness reset.
+        """
+        self.reset_scbi_history()
+        self.welch.reset()
+        if self.levels is not None:
+            self.levels.reset()
+
+    def programme_mono_fold(self) -> dict:
+        """Fold and PAHF from energy accumulated so far. This does not finalize the analyzer."""
+        return self._fold_snapshot()
+
+    def _fold_snapshot(self) -> dict:
+        spectra = self.welch.spectra()
+        if spectra is None:
+            fold = mono_fold_report([], [], [])
+        else:
+            detail = _measure_bands(spectra, self.config.bands)
+            hypothesis = _measure_bands(spectra, self.config.hypothesis_bands)
+            bass = _bass(spectra, self.config.bass_cutoffs_hz)
+            metrics = stereo_metrics(self.energy)
+            level_report = {} if self.levels is None else self.levels.report(metrics["stereo_rms_dbfs"])
+            for collection in (detail, hypothesis, bass):
+                attach_band_levels(collection, level_report)
+            fold = mono_fold_report(detail, bass, hypothesis)
+        fold["pahf_scope"] = self.integration_scope
+        return fold
 
     def process(self, left: np.ndarray, right: np.ndarray) -> None:
         if self._closed:
@@ -241,7 +273,7 @@ class StreamingAnalyzer:
                 _metric(bass, 120.0, "side_percent"),
             )
         configuration = self.config.to_dict()
-        return {
+        report = {
             "schema_version": SCHEMA_VERSION,
             "analyzer": {"name": ANALYZER_NAME, "version": __version__},
             "build": build_info(),
@@ -271,7 +303,7 @@ class StreamingAnalyzer:
             "loudness": None
             if self.loudness is None
             else interpret(self.loudness.measurement(), self.loudness_setup, context=self.loudness_context),
-            "mono_fold": mono_fold_report(detail, bass, hypothesis),
+            "mono_fold": self._fold_snapshot(),
             "scbi": None if self.temporal is None else self.temporal.file_score(),
             "scbi_v031": None if self.temporal is None else self.temporal.file_v031(),
             "scbi_legacy": None
@@ -286,6 +318,8 @@ class StreamingAnalyzer:
             "configuration": configuration,
             "configuration_hash": self.config.hash(),
         }
+        stamp_components(report)
+        return report
 
     def _close(self) -> None:
         if self._closed:

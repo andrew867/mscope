@@ -293,11 +293,17 @@ class _FoldLine:
 
     def __rich_console__(self, console, options):
         block = self.state.get("mono_fold") or {}
+        programme = self.state.get("mono_fold_programme") or {}
         pahf = _pahf_text(block.get("pahf"))
         hf = _signed(block.get("mono_hf_minus_core_db"))
         slope = _signed(block.get("mono_fold_slope_db_per_oct"))
         fit = _r2(block.get("mono_fold_slope_r2"))
-        if self.wide:
+        if self.wide and programme:
+            text = (
+                f"PAHF NOW {pahf}  INT {_pahf_text(programme.get('pahf'))}  "
+                f"HF-Core {hf} dB  SLOPE {slope} dB/oct  R² {fit}"
+            )
+        elif self.wide:
             text = f"PAHF {pahf}  HF-Core {hf} dB  SLOPE {slope} dB/oct  R² {fit}"
         else:
             text = f"PAHF {pahf}  HF {hf}  {_narrow_slope(block.get('mono_fold_slope_db_per_oct'))}  R² {fit}"

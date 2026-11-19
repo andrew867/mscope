@@ -97,6 +97,24 @@ class WelchAccumulator:
         self.padded = False
         self.samples_seen = 0
 
+    def reset(self) -> None:
+        """Drop accumulated spectra. The next push starts a new programme."""
+        bins = self.freqs.size
+        self._sum_l = np.zeros(bins, dtype=np.float64)
+        self._sum_r = np.zeros(bins, dtype=np.float64)
+        self._sum_m = np.zeros(bins, dtype=np.float64)
+        self._sum_s = np.zeros(bins, dtype=np.float64)
+        self._sum_cross = np.zeros(bins, dtype=np.complex128)
+        self.segments = 0
+        self._tail_l = np.zeros(0, dtype=np.float64)
+        self._tail_r = np.zeros(0, dtype=np.float64)
+        self._stash_l = []
+        self._stash_r = []
+        self._stash_n = 0
+        self._stashing = True
+        self.padded = False
+        self.samples_seen = 0
+
     def push(self, left: np.ndarray, right: np.ndarray) -> None:
         if left.size == 0:
             return

@@ -70,11 +70,12 @@ def test_local_report_dir_keeps_status_on_the_source_and_skips(tmp_path):
     assert not (root / "mscope").exists()
     report = local / "song.wav.mscope.json"
     stamp = json.loads(report.read_text(encoding="utf-8"))["analyzed_at"]
-    assert "skipped" not in first.stderr
+    assert "SKIP" not in first.stderr
+    assert "NEW" in first.stderr
 
     second = run("batch", str(root), *flags)
     assert second.returncode == 0, second.stderr
-    assert "skipped" in second.stderr
+    assert "SKIP" in second.stderr
     assert json.loads(report.read_text(encoding="utf-8"))["analyzed_at"] == stamp
     status = json.loads((root / "mscope.status.json").read_text(encoding="utf-8"))
     assert status["counts"]["skipped"] == 1
@@ -84,12 +85,12 @@ def test_local_report_dir_keeps_status_on_the_source_and_skips(tmp_path):
     stat = audio.stat()
     os.utime(audio, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
     changed = run("batch", str(root), *flags)
-    assert "skipped" not in changed.stderr
+    assert "SKIP" not in changed.stderr
     assert json.loads(report.read_text(encoding="utf-8"))["analyzed_at"]
 
     overwritten = run("batch", str(root), *flags, "--overwrite")
     assert overwritten.returncode == 0, overwritten.stderr
-    assert "skipped" not in overwritten.stderr
+    assert "SKIP" not in overwritten.stderr
     final = json.loads((root / "mscope.status.json").read_text(encoding="utf-8"))
     assert final["files"]["song.wav"]["skipped"] is False
 

@@ -10,6 +10,8 @@ from pathlib import Path
 
 from mscope.analysis.aggregate import slim_report
 from mscope.analysis.engine import StreamingAnalyzer
+from mscope.dsp.loudness import LoudnessMeter
+from mscope.loudness.profiles import interpret, setup_from_names
 from mscope.decode import open_audio
 from mscope.decode.base import AudioInfo
 from mscope.decode.metadata import read_metadata
@@ -44,6 +46,27 @@ def analyze_file(
         measure_loudness_true_peak=measure_loudness_true_peak,
     )
     return report
+
+
+def loudness_for_file(path: str | Path, setup=None, *, measure_true_peak: bool = True) -> dict:
+    """Programme loudness using the same channel fold as a spectral file analysis."""
+    path = Path(path).resolve()
+    chosen = setup or setup_from_names("itu")
+    reader = open_audio(path)
+    try:
+        meter = LoudnessMeter(
+            reader.info.sample_rate,
+            measure_true_peak=measure_true_peak,
+            channels=2,
+        )
+        mode = "stereo"
+        for block in reader:
+            left, right, mode = as_stereo(block)
+            meter.push(left, right, mono=(mode == "mono"))
+        meter.finish()
+        return interpret(meter.measurement(), chosen, context="file")
+    finally:
+        reader.close()
 
 
 def analyze_with_temporal(

@@ -8,10 +8,12 @@ import numpy as np
 import pytest
 
 from mscope.analysis.engine import StreamingAnalyzer
+from mscope.analysis.file import analyze_file
 from mscope.dsp.fold import PAHF_VERSION, mono_fold_report, pahf_value
 from mscope.models.config import AnalysisConfig
 from mscope.reports.json_writer import dumps
 from mscope.ui.live import render_text
+from tests.signals import write_stereo
 
 EDGES = (
     ("sub", 20.0, 80.0),
@@ -313,6 +315,141 @@ def test_pahf_folder_distribution_has_no_quality_bins():
         "min",
         "max",
     }
+
+
+_FOLD_KEYS = (
+    "mono_hf_minus_core_db",
+    "mono_fold_slope_db_per_oct",
+    "mono_fold_slope_r2",
+    "side_gradient_pct_per_oct",
+    "mono_retention_above_6k_pct",
+    "pahf",
+)
+
+
+def test_programme_pahf_agrees_across_file_and_chunk_boundaries(tmp_path):
+    path = tmp_path / "programme.wav"
+    write_stereo(path, *_shaped(high_loss=True, seconds=1.5))
+    left, right = _read_stereo(path)
+    config = _pcm_config()
+    streamed = _stream(left, right, config, None)
+    pieces = _stream(left, right, config, 1000)
+    irregular = _stream(left, right, config, 777)
+    filed = analyze_file(path, config)["mono_fold"]
+    for other in (pieces, irregular, filed):
+        _assert_fold(streamed, other)
+    assert filed["pahf_scope"] == "programme"
+    assert filed["pahf_origin"] == "original"
+    assert filed["pahf_integration"] == "linear_energy"
+
+
+def test_programme_pahf_is_not_the_mean_of_section_values(tmp_path):
+    high_l, high_r = _shaped(high_loss=True, seconds=1.5)
+    low_l, low_r = _shaped(high_loss=False, seconds=1.5)
+    config = _pcm_config()
+    high = _stream(high_l, high_r, config, None)
+    low = _stream(low_l, low_r, config, None)
+    path = tmp_path / "joined.wav"
+    write_stereo(path, np.concatenate([high_l, low_l]), np.concatenate([high_r, low_r]))
+    combined_l, combined_r = _read_stereo(path)
+    programme = _stream(combined_l, combined_r, config, 777)
+    filed = analyze_file(path, config)["mono_fold"]
+    assert high["pahf"] is not None and high["pahf"] > 0.2
+    assert low["pahf"] == pytest.approx(0.0, abs=1e-6)
+    window_mean = (high["pahf"] + low["pahf"]) / 2.0
+    assert programme["pahf"] != pytest.approx(window_mean, abs=0.05)
+    _assert_fold(programme, filed)
+
+
+def test_silence_does_not_clear_programme_pahf_and_reset_spares_loudness():
+    left, right = _shaped(high_loss=True, seconds=1.5)
+    config = AnalysisConfig(fft_size=2048, lufs=True, true_peak=False, include_timeline=False, experimental_index=False)
+    engine = StreamingAnalyzer(config, 48000, measure_loudness_true_peak=False)
+    engine.process(left, right)
+    before = engine.programme_mono_fold()
+    engine.process(np.zeros(100), np.zeros(100))
+    after = engine.programme_mono_fold()
+    assert after["pahf"] is not None
+    assert after["pahf"] == pytest.approx(before["pahf"], abs=0.05)
+    assert after["mono_fold_slope_db_per_oct"] == pytest.approx(before["mono_fold_slope_db_per_oct"], abs=0.05)
+    elapsed = engine.loudness.measurement()["elapsed_seconds"]
+    engine.reset_programme()
+    cleared = engine.programme_mono_fold()
+    assert cleared["pahf"] is None
+    assert engine.loudness.measurement()["elapsed_seconds"] == elapsed
+    flat_l, flat_r = _shaped(high_loss=False, seconds=1.5)
+    engine.process(flat_l, flat_r)
+    restarted = engine.programme_mono_fold()
+    assert restarted["pahf"] == pytest.approx(0.0, abs=1e-6)
+    assert restarted["pahf"] != pytest.approx(before["pahf"], abs=0.1)
+
+
+def test_wide_line_names_window_and_programme_pahf():
+    state = {
+        "header": "fold",
+        "elapsed": 1.0,
+        "status": "LIVE",
+        "bands": [],
+        "flags": [],
+        "mono_fold": {
+            "pahf": 0.69,
+            "mono_hf_minus_core_db": -0.85,
+            "mono_fold_slope_db_per_oct": -0.29,
+            "mono_fold_slope_r2": 0.81,
+        },
+        "mono_fold_programme": {"pahf": 0.18},
+    }
+    wide = render_text(state, width=120)
+    assert "PAHF NOW 0.69" in wide
+    assert "INT 0.18" in wide
+    assert "HF-Core -0.85 dB" in wide
+    narrow = render_text(state, width=80)
+    assert "PAHF 0.69" in narrow
+    assert "INT" not in narrow
+
+
+def _pcm_config() -> AnalysisConfig:
+    return AnalysisConfig(fft_size=2048, lufs=False, true_peak=False, include_timeline=False, experimental_index=False)
+
+
+def _stream(left: np.ndarray, right: np.ndarray, config: AnalysisConfig, chunk: int | None) -> dict:
+    engine = StreamingAnalyzer(config, 48000, measure_loudness_true_peak=False)
+    if chunk is None:
+        engine.process(left, right)
+    else:
+        for start in range(0, left.shape[0], chunk):
+            engine.process(left[start : start + chunk], right[start : start + chunk])
+    running = engine.programme_mono_fold()
+    report = engine.build_report({"kind": "test", "decoder": "test", "path": None, "sha256": None})
+    _assert_fold(running, report["mono_fold"], tolerance=1e-9)
+    return report["mono_fold"]
+
+
+def _assert_fold(left: dict, right: dict, tolerance: float = 1e-6) -> None:
+    for key in _FOLD_KEYS:
+        if left[key] is None or right[key] is None:
+            assert left[key] is None and right[key] is None
+        else:
+            assert right[key] == pytest.approx(left[key], abs=tolerance, rel=tolerance)
+
+
+def _read_stereo(path):
+    import soundfile as sf
+
+    audio, _rate = sf.read(path, always_2d=True)
+    return audio[:, 0], audio[:, 1]
+
+
+def _shaped(*, high_loss: bool, seconds: float) -> tuple[np.ndarray, np.ndarray]:
+    count = int(48000 * seconds)
+    time_axis = np.arange(count) / 48000.0
+    core = 0.25 * np.sin(2.0 * np.pi * 1000.0 * time_axis)
+    if high_loss:
+        hf_mid = 0.03 * np.sin(2.0 * np.pi * 10000.0 * time_axis)
+        hf_side = 0.2 * np.sin(2.0 * np.pi * 10000.0 * time_axis)
+        return core + hf_mid + hf_side, core + hf_mid - hf_side
+    tone = core + 0.2 * np.sin(2.0 * np.pi * 10000.0 * time_axis)
+    return tone, tone.copy()
 
 
 def test_pahf_name_is_expanded_once():

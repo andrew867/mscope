@@ -45,6 +45,8 @@ ENERGY_FLOOR_DB = 60.0
 # Formula version 1 is frozen: max(0, -mono_hf_minus_core_db) * R².
 # A later formula needs a new name. Do not retune this one against a corpus.
 PAHF_VERSION = "1"
+# Identity of the current fold regression. This is not a coefficient change.
+MONO_FOLD_VERSION = "1"
 _R2_NOISE = 1e-9
 CORE_LOW_HZ = 250.0
 PRESENCE_LOW_HZ = 2000.0
@@ -132,6 +134,10 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
         "pahf": pahf_value(hf_minus_core, core_hf["r2"], core_hf["count"]),
         "pahf_version": PAHF_VERSION,
         "pahf_definition": "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2",
+        "pahf_origin": "original",
+        "pahf_scope": "programme",
+        "pahf_integration": "linear_energy",
+        "mono_fold_version": MONO_FOLD_VERSION,
         "side_gradient_pct_per_oct": side["slope"],
         "side_gradient_intercept_pct": side["intercept"],
         "side_gradient_r2": side["r2"],

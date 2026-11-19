@@ -113,6 +113,28 @@ A band is eligible when its low edge is above 0 Hz, its attenuation is finite, i
 
 No composite score is derived from this shape. The corpus has to show whether the shape is common, master-dependent, genre-related, era-related, accidental, or a recognizable pattern before any classification is justified.
 
-The live screen keeps one line. On a wide terminal it reads `PAHF 2.45  HF-Core -2.88 dB  SLOPE -0.73 dB/oct  R² .85`. A narrow terminal shortens that to `PAHF 2.45  HF -2.88  -.73/oct  R² .85` instead of wrapping the row. The band table remains the measurement. A finished text report groups the same values with HF retention and the Side gradient. Display rounding uses two decimal places and does not print `-0.00`. The stored numbers are not rounded to match the screen.
+## Programme integration
 
-Schema version stays `1.0`. `pahf` is an optional field on `mono_fold` and is not part of the configuration hash. Folder statistics include a PAHF distribution (`count`, `valid_count`, mean, median, standard deviation, p10, p25, p50, p75, p90, min, max) and no quality bins.
+File analysis and the stored corpus value use one accumulation of linear spectral energy for the whole programme. Band Mid percent, Side percent, mono delta, and correlation are derived from those sums at the end. PAHF is then the version-1 formula on that one fold. It is not the mean or median of window PAHF values. The formula is nonlinear, so an average of window values is a different number.
+
+The same accumulators feed a live programme value. The rolling window stays beside it, because the current section can differ from the programme. A wide live line can show both, for example `PAHF NOW 0.69  INT 0.18  HF-Core -0.85 dB  SLOPE -0.29 dB/oct  R² .81`. The HF-Core, slope, and R² on that line are the window. `INT` is the programme PAHF. A narrow terminal keeps the shorter window line. The band table stays.
+
+`R` clears the programme score, the spectral accumulators, and the integrated PAHF. `L` resets the loudness session only. A silent window blanks the live section readout. It does not clear the accumulated programme measurement. Exact digital silence adds nothing to the spectral sums. The existing 60 dB eligibility rule still drops a band that is far below the strongest band in the programme, so a quiet region cannot invent a slope. Window PAHF is not written into the file report and is not a substitute for the programme value.
+
+`pahf_origin` says whether the stored value was calculated with the original analysis (`original`), filled later from compatible stored inputs (`derived`), or produced by a new spectral pass (`recomputed`). The number is the same formula either way.
+
+## Corpus resume
+
+`mscope batch` resumes unless `--overwrite` is set. A finished JSON file is not treated as complete by itself. The runner reads the record and classifies it:
+
+- `SKIP` when the current measurements and their algorithm versions are already present
+- `NEW` when there is no record
+- `BACKFILL` when a current measurement can be added without discarding valid ones
+- `REPAIR` when the record is unreadable or was produced by an incompatible configuration or formula
+- `FAIL` when the source cannot be read. The existing record is left in place
+
+`--backfill-missing` is the explicit name for that fill. `--dry-run` prints the classification and does not write. PAHF version 1 is derived from stored `mono_hf_minus_core_db`, `mono_fold_slope_r2`, and the eligible band count when those fields are present. If they are absent, stored bands can rebuild the fold only when they still carry linear energy, not from a decibel delta alone. Otherwise the source is decoded and the spectral pass is run again. An incompatible metric version is not mixed into the current formula. The replacement is written through a temporary file and replaces the original only after it validates. The folder summary is rebuilt from the records of that run, so a backfilled file is counted once.
+
+The live screen keeps one line. On a wide terminal without a separate programme value it reads `PAHF 2.45  HF-Core -2.88 dB  SLOPE -0.73 dB/oct  R² .85`. A narrow terminal shortens that to `PAHF 2.45  HF -2.88  -.73/oct  R² .85` instead of wrapping the row. The band table remains the measurement. A finished text report groups the same values with HF retention and the Side gradient. Display rounding uses two decimal places and does not print `-0.00`. The stored numbers are not rounded to match the screen.
+
+Schema version stays `1.0`. `pahf`, `analysis_components`, and `metric_versions` are optional and are not part of the configuration hash. Older records that omit the new metadata stay valid. A missing PAHF version is treated as version 1 when the stored value matches the formula. Folder statistics include a PAHF distribution (`count`, `valid_count`, mean, median, standard deviation, p10, p25, p50, p75, p90, min, max) and no quality bins. The summary is regenerated from the canonical file records after a resume or backfill.
