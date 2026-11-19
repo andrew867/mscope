@@ -200,6 +200,7 @@ def _fold_shape_lines(fold: dict) -> list[str]:
         f"    adjusted R²          {_fit_plain(fold.get('mono_fold_hr_adjusted_r2'))}",
         f"    Spearman rho        {_fit_plain(fold.get('mono_fold_hr_spearman_rho'))}",
         f"    fit bands             {_count_plain(fold.get('mono_fold_hr_fit_band_count'))}",
+        *_hr_evidence_lines(fold),
         "  Temporal",
         f"    PAHF integrated       {_pahf_plain(fold.get('pahf'))}",
         f"    PAHF median           {_pahf_plain(fold.get('pahf_window_median'))}",
@@ -211,6 +212,27 @@ def _fold_shape_lines(fold: dict) -> list[str]:
         f"  Side gradient         {_db_plain(fold.get('side_gradient_pct_per_oct'))} %/oct",
         f"  Side gradient R²       {_fit_plain(fold.get('side_gradient_r2'))}",
     ]
+
+
+def _hr_evidence_lines(fold: dict) -> list[str]:
+    """Rounded research table. Absent when the raw rows were not measured."""
+    bands = fold.get("high_resolution_bands")
+    if not bands:
+        return []
+    lines = [
+        "  High-resolution mono fold",
+        "    Hz       MONO Δ     MID %    SIDE %    CORR    FIT",
+    ]
+    for band in bands:
+        center = band.get("center_hz")
+        hz = "null" if center is None else f"{float(center):.0f}"
+        fit = "yes" if band.get("eligible") else "no"
+        lines.append(
+            f"    {hz:<8} {_db_plain(band.get('mono_delta_db')):>7}   "
+            f"{_percent_plain(band.get('mid_percent')):>8} {_percent_plain(band.get('side_percent')):>8} "
+            f"{_fit_plain(band.get('correlation')):>7}   {fit}"
+        )
+    return lines
 
 
 def _count_plain(value) -> str:

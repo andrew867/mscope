@@ -14,6 +14,7 @@ from mscope.dsp.fold import (
     THIRD_OCTAVE_BANDS,
     adjusted_r2,
     mono_fold_report,
+    reproduce_hr_fit,
     spearman_rho,
     window_distribution,
 )
@@ -231,6 +232,157 @@ def test_empty_window_distribution_is_null_rather_than_zero():
     assert stats["pahf_window_valid_count"] == 0
     assert stats["pahf_window_median"] is None
     assert stats["pahf_window_iqr"] is None
+
+
+def _hr_report(deltas, energies=None, correlations=None) -> dict:
+    items = []
+    for index, band in enumerate(THIRD_OCTAVE_BANDS):
+        energy = 1.0 if energies is None else energies[index]
+        delta = deltas[index]
+        items.append(
+            {
+                "name": band.name,
+                "low_hz": band.low_hz,
+                "high_hz": band.high_hz,
+                "mono_energy_delta_db": delta,
+                "stereo_energy": energy,
+                "mid_percent": None if delta is None else 80.0,
+                "side_percent": None if delta is None else 20.0,
+                "correlation": None if correlations is None else correlations[index],
+                "mid_energy": None if energy is None else energy * 0.8,
+                "side_energy": None if energy is None else energy * 0.2,
+            }
+        )
+    return mono_fold_report([], [], [], items)
+
+
+def test_serialized_hr_rows_reproduce_the_high_resolution_fit(tmp_path):
+    from mscope.analysis.aggregate import slim_report
+    from mscope.reports.summary import _file_row
+    from mscope.ui.formatting import plain_report
+
+    path = tmp_path / "rows.wav"
+    write_stereo(path, *_shaped(high_loss=True, seconds=1.5))
+    report = analyze_file(path, _pcm_config())
+    fold = report["mono_fold"]
+    encoded = dumps({"mono_fold": fold})
+    restored = json.loads(encoded)["mono_fold"]["high_resolution_bands"]
+    assert len(restored) == 19
+    centers = [band["center_hz"] for band in restored]
+    assert centers == sorted(centers)
+    assert centers[0] == pytest.approx(250.0, rel=1e-12)
+    assert centers[-1] == pytest.approx(16000.0, rel=1e-12)
+    assert fold["high_resolution_fold_method_version"] == "1"
+    for band in restored:
+        assert band["low_hz"] < band["center_hz"] < band["high_hz"]
+        assert band["eligible"] in {True, False}
+        assert band["ineligible_reason"] is None if band["eligible"] else band["ineligible_reason"] in {
+            "non_finite",
+            "below_energy_threshold",
+        }
+    rebuilt = reproduce_hr_fit(restored)
+    for key in (
+        "mono_fold_hr_slope_db_per_oct",
+        "mono_fold_hr_r2",
+        "mono_fold_hr_adjusted_r2",
+        "mono_fold_hr_spearman_rho",
+        "mono_fold_hr_fit_band_count",
+    ):
+        if fold[key] is None or rebuilt[key] is None:
+            assert fold[key] is None and rebuilt[key] is None
+        else:
+            assert rebuilt[key] == pytest.approx(fold[key], abs=1e-9, rel=1e-9)
+    assert fold["pahf"] == pytest.approx(
+        max(0.0, -fold["mono_hf_minus_core_db"]) * fold["mono_fold_slope_r2"]
+    )
+    assert "NaN" not in encoded and "Infinity" not in encoded
+    text = plain_report(report)
+    assert "High-resolution mono fold" in text
+    assert "FIT" in text
+    screen = render_text(
+        {"header": "fold", "elapsed": 1.0, "status": "FILE", "bands": [], "flags": [], "mono_fold": fold},
+        width=120,
+    )
+    assert "High-resolution mono fold" not in screen
+    assert "PAHF" in screen
+    slim = slim_report(report)
+    summary_row = _file_row(slim, {}, {})
+    assert "high_resolution_bands" not in slim
+    assert "high_resolution_bands" not in summary_row
+    assert slim["mono_fold_hr_r2"] == fold["mono_fold_hr_r2"]
+    assert summary_row["mono_fold_hr_fit_band_count"] == fold["mono_fold_hr_fit_band_count"]
+    without = json.loads(encoded)
+    without["mono_fold"].pop("high_resolution_bands")
+    full_size = len(encoded.encode("utf-8"))
+    slim_size = len(dumps(without).encode("utf-8"))
+    assert full_size > slim_size
+    assert full_size - slim_size < 30000
+
+
+def test_hr_round_trip_keeps_nulls_order_and_eligibility():
+    deltas = [-0.2 * index for index in range(19)]
+    correlations = [0.9] * 19
+    correlations[4] = None
+    deltas[7] = None
+    energies = [1.0] * 19
+    energies[7] = None
+    energies[11] = 1e-9
+    fold = _hr_report(deltas, energies, correlations)
+    encoded = dumps({"mono_fold": fold})
+    bands = json.loads(encoded)["mono_fold"]["high_resolution_bands"]
+    assert [band["name"] for band in bands] == [band.name for band in THIRD_OCTAVE_BANDS]
+    assert bands[4]["correlation"] is None
+    assert bands[7]["mono_delta_db"] is None
+    assert bands[7]["eligible"] is False
+    assert bands[7]["ineligible_reason"] == "non_finite"
+    assert bands[11]["eligible"] is False
+    assert bands[11]["ineligible_reason"] == "below_energy_threshold"
+    assert bands[11]["mono_delta_db"] == pytest.approx(-2.2)
+    assert bands[0]["mid_percent"] == pytest.approx(80.0)
+    assert bands[0]["side_percent"] == pytest.approx(20.0)
+    assert bands[0]["eligible"] is True
+    assert bands[0]["ineligible_reason"] is None
+    assert "NaN" not in encoded
+
+
+def test_serialized_hr_curves_follow_the_known_shapes():
+    smooth = _hr_report([-0.15 * index for index in range(19)])
+    shelf_deltas = [-0.3 if THIRD_OCTAVE_BANDS[index].low_hz < 6000.0 else -3.3 for index in range(19)]
+    shelf = _hr_report(shelf_deltas)
+    zigzag = _hr_report([-0.2 if index % 2 == 0 else -2.5 for index in range(19)])
+    flat = _hr_report([-1.5] * 19)
+    rising = _hr_report([0.2 * index for index in range(19)])
+    curves = {
+        "smooth": [band["mono_delta_db"] for band in smooth["high_resolution_bands"]],
+        "shelf": [band["mono_delta_db"] for band in shelf["high_resolution_bands"]],
+        "zigzag": [band["mono_delta_db"] for band in zigzag["high_resolution_bands"]],
+        "flat": [band["mono_delta_db"] for band in flat["high_resolution_bands"]],
+        "rising": [band["mono_delta_db"] for band in rising["high_resolution_bands"]],
+    }
+    assert curves["smooth"] == sorted(curves["smooth"], reverse=True)
+    assert curves["smooth"][0] > curves["smooth"][-1]
+    assert smooth["mono_fold_hr_slope_db_per_oct"] < 0.0
+    assert smooth["mono_fold_hr_spearman_rho"] == pytest.approx(-1.0)
+    assert shelf["high_resolution_bands"][0]["mono_delta_db"] == pytest.approx(-0.3)
+    assert shelf["high_resolution_bands"][-1]["mono_delta_db"] == pytest.approx(-3.3)
+    assert min(
+        right - left
+        for left, right in zip(curves["shelf"], curves["shelf"][1:])
+    ) < -2.0
+    assert shelf["mono_fold_hr_r2"] < smooth["mono_fold_hr_r2"]
+    turns = sum(1 for left, right in zip(curves["zigzag"], curves["zigzag"][1:]) if (right - left) > 0.0)
+    assert turns >= 8
+    assert abs(zigzag["mono_fold_hr_spearman_rho"]) < 0.2
+    assert flat["mono_fold_hr_slope_db_per_oct"] == pytest.approx(0.0, abs=1e-9)
+    assert flat["mono_fold_hr_spearman_rho"] is None
+    assert len(set(curves["flat"])) == 1
+    assert curves["rising"][-1] > curves["rising"][0]
+    assert rising["mono_fold_hr_slope_db_per_oct"] > 0.0
+    assert rising["mono_fold_hr_spearman_rho"] == pytest.approx(1.0)
+    for fold in (smooth, shelf, zigzag, flat, rising):
+        rebuilt = reproduce_hr_fit(fold["high_resolution_bands"])
+        assert rebuilt["mono_fold_hr_fit_band_count"] == fold["mono_fold_hr_fit_band_count"]
+        assert rebuilt["mono_fold_hr_r2"] == pytest.approx(fold["mono_fold_hr_r2"], abs=1e-9)
 
 
 def test_fold_detail_is_one_optional_line():

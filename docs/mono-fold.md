@@ -155,7 +155,11 @@ Downward steps count adjacent eligible bands, ordered from low to high, whose hi
 
 HF-step is `mono_hf_delta_db - mono_presence_delta_db`. Presence is 2–6 kHz and HF is 6–20 kHz. HF-Core still compares HF with the 250 Hz–2 kHz core. HF-step describes the presence-to-HF transition. It is a diagnostic.
 
-The high-resolution fit uses 19 geometric 1/3-octave bands from 250 Hz through exactly 16 kHz. Their edges are `center / 2^(1/6)` to `center * 2^(1/6)`. They are measured from the same spectral sums as the display bands and are not added to the band table, the filter bank, or the configuration hash. Their slope, R², adjusted R², Spearman rho, and fit-band count are stored under `mono_fold_hr_*`.
+The high-resolution regression is derived from 19 stored 1/3-octave band measurements from 250 Hz through 16 kHz. The raw band results are retained so the regression and later analyses can be reproduced without decoding the source audio again.
+
+PAHF v1 continues to use the original broad-band raw R². The high-resolution fit is supporting evidence and does not alter PAHF v1.
+
+Each stored row has `center_hz`, `low_hz`, `high_hz`, `mono_delta_db`, `mid_percent`, `side_percent`, `correlation`, `mid_energy`, `side_energy`, `stereo_energy`, `eligible`, and `ineligible_reason`. The edges are `center / 2^(1/6)` and `center * 2^(1/6)`, and both edges are stored rather than reconstructed later. Rows are ordered from low frequency to high. `eligible` is the set that entered the fit. A row that did not enter it carries `non_finite` or `below_energy_threshold`. The 60 dB rule is unchanged. `high_resolution_fold_method_version` is `"1"` for this layout, this integration, and this eligibility rule. A later change to any of those increments that version. The same rows are not copied into the folder summary. That summary keeps the five `mono_fold_hr_*` scalars. A record that has PAHF version 1 and no `high_resolution_bands` stays valid. Those rows are not invented from the seven broad bands.
 
 Window percentiles use linear interpolation at position `(n - 1) * q / 100`. `pahf_window_iqr` is p75 minus p25. `mono_hf_minus_core_window_p10_db` is the more negative end of the HF-Core window distribution. It is not labeled as a worst case. `pahf_window_count` includes invalid windows. `pahf_window_valid_count` does not. Provenance records `mono_fold_method_version`, `high_resolution_fold_method_version`, `window_duration_seconds` (3.0), and `window_hop_seconds` (1.0).
 

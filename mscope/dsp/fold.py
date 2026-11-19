@@ -267,7 +267,7 @@ def mono_fold_report(
         hr_rho = hr_shape["rho"]
         hr_count = hr_fit["count"]
         hr_version = HIGH_RESOLUTION_FOLD_VERSION
-        hr_public = [_public_band(row) for row in hr_prepared]
+        hr_public = _hr_records(hr_prepared, hr_fit["rows"])
     pools = list(regions or []) + list(hypothesis or []) + list(detail or [])
     return {
         "definition": "frequency-dependent mono fold-down attenuation",
@@ -405,6 +405,94 @@ def _row(item: dict) -> dict | None:
         "mono_retention_percent": finite(item.get("mono_retention_percent")),
         "source": source,
     }
+
+
+def reproduce_hr_fit(bands: list[dict] | None) -> dict:
+    """Recompute the high-resolution fit from serialized band rows alone.
+
+    Eligibility is the stored flag. The slope uses the stored edges and mono
+    delta. Eligible rows are given equal energy so the 60 dB floor does not
+    drop a row the record already marked eligible.
+    """
+    rows = []
+    for item in bands or []:
+        if not isinstance(item, dict) or item.get("eligible") is not True:
+            continue
+        low = finite(item.get("low_hz"))
+        high = finite(item.get("high_hz"))
+        delta = finite(item.get("mono_delta_db"))
+        if low is None or high is None or high <= low or delta is None:
+            continue
+        rows.append(
+            {
+                "low_hz": float(low),
+                "high_hz": float(high),
+                "mono_delta_db": float(delta),
+                "stereo_energy": 1.0,
+            }
+        )
+    fit = _fit(rows, "stereo_energy", "mono_delta_db")
+    shape = _shape_descriptors(rows, fit["rows"])
+    return {
+        "mono_fold_hr_slope_db_per_oct": fit["slope"],
+        "mono_fold_hr_r2": fit["r2"],
+        "mono_fold_hr_adjusted_r2": adjusted_r2(fit["r2"], fit["count"]),
+        "mono_fold_hr_spearman_rho": shape["rho"],
+        "mono_fold_hr_fit_band_count": fit["count"],
+    }
+
+
+def _hr_records(prepared: list[dict], kept: list[dict]) -> list[dict]:
+    """Ascending-frequency evidence for one high-resolution fit."""
+    kept_ids = {id(row) for row in kept}
+    usable = [row for row in prepared if _hr_measurable(row)]
+    strongest = max((float(row["stereo_energy"]) for row in usable), default=0.0)
+    floor = strongest * 10.0 ** (-ENERGY_FLOOR_DB / 10.0)
+    records = []
+    for row in prepared:
+        low = float(row["low_hz"])
+        high = float(row["high_hz"])
+        eligible = id(row) in kept_ids
+        records.append(
+            {
+                "name": row["name"],
+                "center_hz": math.sqrt(low * high) if low > 0.0 else None,
+                "low_hz": low,
+                "high_hz": high,
+                "mono_delta_db": row["mono_delta_db"],
+                "mid_percent": row["mid_percent"],
+                "side_percent": row["side_percent"],
+                "correlation": row["correlation"],
+                "mid_energy": row["spectral_mid_energy"],
+                "side_energy": row["spectral_side_energy"],
+                "stereo_energy": row["stereo_energy"],
+                "eligible": eligible,
+                "ineligible_reason": None if eligible else _hr_reason(row, floor),
+            }
+        )
+    records.sort(key=lambda item: (item["center_hz"] is None, item["center_hz"] or 0.0, item["low_hz"]))
+    return records
+
+
+def _hr_measurable(row: dict) -> bool:
+    delta = row.get("mono_delta_db")
+    energy = row.get("stereo_energy")
+    return bool(
+        row["low_hz"] > 0.0
+        and delta is not None
+        and energy is not None
+        and energy > 0.0
+        and math.isfinite(delta)
+        and math.isfinite(energy)
+    )
+
+
+def _hr_reason(row: dict, floor: float) -> str:
+    if not _hr_measurable(row):
+        return "non_finite"
+    if float(row["stereo_energy"]) < floor:
+        return "below_energy_threshold"
+    return "non_finite"
 
 
 def _public_band(row: dict) -> dict:

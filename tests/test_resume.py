@@ -236,6 +236,7 @@ def test_old_complete_records_gain_broad_descriptors_without_decoding(tmp_path, 
     assert restored_fold["mono_fold_adjusted_r2"] == pytest.approx(adjusted_r2(r2, count))
     assert restored_fold["mono_fold_fit_band_count"] == count
     assert "mono_fold_hr_r2" not in restored_fold
+    assert "high_resolution_bands" not in restored_fold
     assert "pahf_window_median" not in restored_fold
     assert list(report_path.parent.glob("*.tmp")) == []
     third = run_batch(root, config, workers=1, recursive=False)
