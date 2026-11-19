@@ -377,7 +377,8 @@ def test_live_line_keeps_version_1_and_adds_the_session_score():
     wide = render_text(state, width=120)
     assert "PAHF NOW 0.00" in wide
     assert "HF-Core +0.03 dB" in wide
-    assert "PAHF2 INT 0.62" in wide
+    assert "PAHF2 0.62" in wide
+    assert "PAHF2 INT" not in wide
     assert "STATIC 0.54" in wide
     assert "DYN 0.08" in wide
     assert "HFΔ NOW -0.56 dB" in wide
@@ -389,7 +390,8 @@ def test_live_line_keeps_version_1_and_adds_the_session_score():
     hidden = dict(state)
     hidden["fold_detail"] = False
     quiet = render_text(hidden, width=120)
-    assert "PAHF2 INT 0.62" in quiet
+    assert "PAHF2 0.62" in quiet
+    assert "PAHF2 INT" not in quiet
     assert "A 0.54" not in quiet
     narrow = render_text(state, width=80)
     assert "PAHF2" not in narrow

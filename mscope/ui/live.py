@@ -357,11 +357,11 @@ def _narrow_slope(value) -> str:
 
 
 def _pahf2_line(window: dict, programme: dict) -> str:
-    """Session v2 beside the current HF delta. This is not a second NOW score."""
+    """Session v2 beside the HF delta. The full score includes the p10 tail, so it is not labeled INT."""
     retain = window.get("mono_retention_above_6k_pct")
     retain_text = "—" if retain is None else f"{float(retain):.0f}%"
     return (
-        f"PAHF2 INT {_pahf_text(programme.get('pahf_v2'))}  "
+        f"PAHF2 {_pahf_text(programme.get('pahf_v2'))}  "
         f"STATIC {_pahf_text(programme.get('pahf_v2_static'))}  "
         f"DYN {_pahf_text(programme.get('pahf_v2_dynamic_excess_db'))}  "
         f"HFΔ NOW {_signed(window.get('mono_hf_delta_db'))} dB  "
