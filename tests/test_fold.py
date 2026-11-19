@@ -384,6 +384,54 @@ def test_silence_does_not_clear_programme_pahf_and_reset_spares_loudness():
     assert restarted["pahf"] != pytest.approx(before["pahf"], abs=0.1)
 
 
+def test_live_window_pahf_uses_the_rolling_band_levels():
+    high = _live_snapshot(*_shaped(high_loss=True, seconds=4.0))
+    window = high["mono_fold"]
+    programme = high["mono_fold_programme"]
+    assert window["pahf_scope"] == "window"
+    assert programme["pahf_scope"] == "programme"
+    assert window["pahf"] is not None and window["pahf"] > 1.0
+    assert window["mono_fold_slope_db_per_oct"] is not None
+    assert window["mono_fold_slope_r2"] is not None
+    assert window["pahf"] == pytest.approx(programme["pahf"], rel=0.02, abs=0.05)
+    wide = render_text(high, width=120)
+    assert "PAHF NOW" in wide and "INT" in wide
+    assert "SLOPE —" not in wide
+
+    loss_l, loss_r = _shaped(high_loss=True, seconds=4.0)
+    flat_l, flat_r = _shaped(high_loss=False, seconds=4.0)
+    joined = _live_snapshot(np.concatenate([loss_l, flat_l]), np.concatenate([loss_r, flat_r]))
+    assert joined["mono_fold"]["pahf"] == pytest.approx(0.0, abs=1e-6)
+    assert joined["mono_fold_programme"]["pahf"] > 0.5
+    assert joined["mono_fold_programme"]["pahf"] != pytest.approx(joined["mono_fold"]["pahf"], abs=0.05)
+
+
+def _live_snapshot(left: np.ndarray, right: np.ndarray) -> dict:
+    from mscope.analysis.realtime import DSP_HOP_SECONDS, ROLLING_SECONDS, _History, _snapshot
+    from mscope.capture.ring_buffer import RingBuffer
+    from mscope.dsp.levels import RollingLevelWindow
+
+    class _Capture:
+        description = "loopback"
+        kind = "loopback"
+        sample_rate = 48000
+        channels = 2
+
+    config = _pcm_config()
+    analyzer = StreamingAnalyzer(config, _Capture.sample_rate, measure_loudness_true_peak=False)
+    hop = max(1, int(round(DSP_HOP_SECONDS * _Capture.sample_rate)))
+    history = _History(max(hop, int(round(ROLLING_SECONDS * _Capture.sample_rate))))
+    rolling = RollingLevelWindow(history.capacity)
+    ring = RingBuffer(max(_Capture.sample_rate, 8192), _Capture.channels)
+    for start in range(0, left.shape[0], hop):
+        block_l = left[start : start + hop]
+        block_r = right[start : start + hop]
+        analyzer.process(block_l, block_r)
+        rolling.add(analyzer.last_level_hop)
+        history.append(block_l, block_r)
+    return _snapshot(history, _Capture(), analyzer, config, hop, ring, None, rolling, False)
+
+
 def test_wide_line_names_window_and_programme_pahf():
     state = {
         "header": "fold",

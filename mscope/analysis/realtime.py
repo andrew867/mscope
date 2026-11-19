@@ -22,7 +22,8 @@ from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, low_frequency_compact,
 from mscope.capture.base import AudioSource
 from mscope.capture.ring_buffer import RingBuffer
 from mscope.dsp.correlation import correlation
-from mscope.dsp.levels import RollingLevelWindow, edge_key
+from mscope.dsp.fold import mono_fold_report
+from mscope.dsp.levels import RollingLevelWindow, attach_band_levels, edge_key
 from mscope.dsp.matrix import as_stereo
 from mscope.dsp.numbers import db_to_amplitude
 from mscope.models.config import AnalysisConfig
@@ -327,6 +328,10 @@ def _snapshot(
             silence_amplitude=silence,
             clip_threshold=display_config.clip_threshold,
         )
+        # The view above is spectral only. NOW has to use the same rolling
+        # band sums as the table, or the slope and PAHF stay blank while
+        # MONO Δ is already on screen. INT stays on the session accumulator.
+        model["mono_fold"] = _window_fold(report, overlay)
         for band in model["bands"]:
             extra = overlay.get(edge_key(float(band["low_hz"]), float(band["high_hz"])))
             if extra:
@@ -388,6 +393,19 @@ def _snapshot(
             _blank_loudness_readout(model["loudness"])
     model["loudness_page"] = bool(loudness_page)
     return model
+
+
+def _window_fold(report: dict, levels: dict) -> dict:
+    """Window PAHF from the rolling band sums, using the same fold as a file."""
+    detail = [dict(item) for item in (report.get("bands") or {}).get("items") or []]
+    hypothesis = [dict(item) for item in report.get("hypothesis_bands") or []]
+    bass = [dict(item) for item in report.get("bass_coherence") or []]
+    for collection in (detail, hypothesis, bass):
+        attach_band_levels(collection, levels)
+    fold = mono_fold_report(detail, bass, hypothesis)
+    fold["pahf_scope"] = "window"
+    fold["pahf_origin"] = "original"
+    return fold
 
 
 def _clear_programme_readout(model: dict) -> None:
