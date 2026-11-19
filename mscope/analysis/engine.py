@@ -6,6 +6,7 @@ already left the capture thread.
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from datetime import datetime, timezone
 
@@ -25,7 +26,9 @@ from mscope.dsp.fold import (
     THIRD_OCTAVE_BANDS,
     WINDOW_HOP_COUNT,
     WINDOW_STRIDE_HOPS,
+    hf_delta_window_distribution,
     mono_fold_report,
+    refresh_pahf_v2,
     window_distribution,
 )
 from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
@@ -130,6 +133,7 @@ class StreamingAnalyzer:
         self._window_observed = 0
         self._window_pahf: list[float] = []
         self._window_hf: list[float] = []
+        self._window_hf_delta: list[float] = []
 
     def _observe_window_hop(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
         """Keep one level hop. Every 1 s after the first 3 s, score that window."""
@@ -204,6 +208,9 @@ class StreamingAnalyzer:
                 }
             )
         fold = mono_fold_report(items)
+        delta = fold.get("mono_hf_delta_db")
+        if isinstance(delta, (int, float)) and math.isfinite(float(delta)):
+            self._window_hf_delta.append(float(delta))
         if fold.get("pahf") is None or fold.get("mono_hf_minus_core_db") is None:
             return
         self._window_pahf.append(float(fold["pahf"]))
@@ -237,6 +244,14 @@ class StreamingAnalyzer:
                 valid=len(self._window_pahf),
             )
         )
+        fold.update(
+            hf_delta_window_distribution(
+                self._window_hf_delta,
+                observed=self._window_observed,
+                valid=len(self._window_hf_delta),
+            )
+        )
+        refresh_pahf_v2(fold)
         return fold
 
     def process(self, left: np.ndarray, right: np.ndarray) -> None:

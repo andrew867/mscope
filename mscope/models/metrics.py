@@ -94,6 +94,16 @@ DEFINITIONS = {
         "not a quality score, and not evidence of a production technique. "
         "The slope stays stored beside it. Version 1 is frozen."
     ),
+    "pahf_v2": (
+        "Separate score, formula version 2: A + R + D. "
+        "A is max(0, -mono_hf_delta_db), the absolute 6-20 kHz mono fold loss. "
+        "R is PAHF version 1 and is not recomputed from another fit. "
+        "T is max(0, -mono_hf_delta_window_p10_db) when that percentile exists. "
+        "D is max(0, T - A). Missing temporal evidence leaves D null rather than zero. "
+        "A and D are in dB. The sum is a score, not a physical dB measurement. "
+        "LRA, crest factor, stereo width, and version-1 window statistics are not inputs. "
+        "Version 1 stays stored beside it."
+    ),
     "mono_retention_above_6k_pct": (
         "Existing 6000-20000 Hz mono retention: 100 * spectral E_M / (spectral E_M + spectral E_S). "
         "The denominator is spectral Mid plus Side energy, not loudness and not RMS."

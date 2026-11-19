@@ -34,6 +34,7 @@ from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM
 from mscope.dsp.fold import (
     MONO_FOLD_METHOD_VERSION,
     MONO_FOLD_VERSION,
+    PAHF_V2_VERSION,
     PAHF_VERSION,
     _ADJUSTED,
     _HF_STEP,
@@ -41,7 +42,9 @@ from mscope.dsp.fold import (
     _STEPS,
     adjusted_r2,
     mono_fold_report,
+    pahf_v2_fields,
     pahf_value,
+    refresh_pahf_v2,
 )
 from mscope.loudness.bs1770 import IMPLEMENTATION_ID
 from mscope.reports.json_writer import read_json
@@ -216,6 +219,7 @@ def validate_report(report: dict) -> None:
     )
     if not _same_number(fold.get("pahf"), expected):
         raise ValueError("PAHF does not match its stored inputs")
+    _validate_pahf_v2(fold)
 
 
 def format_plan(total: int, counts: dict) -> str:
@@ -295,6 +299,43 @@ def _from_components(report: dict, components: dict, versions: dict, *, lufs: bo
     return Decision("SKIP", "none", "record is complete", components, versions)
 
 
+def classify_pahf_v2(fold: dict | None) -> str:
+    """How much of version 2 a stored record can support without new audio.
+
+    ``DERIVE`` means the static score can be filled from ``mono_hf_delta_db`` and
+    version-1 PAHF. ``SOURCE_REQUIRED`` means the temporal HF-delta distribution
+    is absent, so D, T, and the full score are not invented. ``COMPLETE`` means
+    that distribution, or an explicit static fallback from a finished analysis,
+    is already stored and matches the formula. An older version-1 record stays
+    valid either way. This classification does not by itself reopen the corpus.
+    """
+    if not isinstance(fold, dict):
+        return "SOURCE_REQUIRED"
+    if _pahf_v2_complete(fold):
+        return "COMPLETE"
+    if "mono_hf_delta_db" in fold and "pahf" in fold and "pahf_v2_static" not in fold:
+        return "DERIVE"
+    return "SOURCE_REQUIRED"
+
+
+def derive_pahf_v2(report: dict) -> dict:
+    """Fill version 2 from stored HF delta and version-1 PAHF. Does not read audio.
+
+    A stored HF-delta p10 is used when the record already has one. LRA, crest,
+    and the version-1 window statistics are not substitutes for that p10.
+    """
+    updated = copy.deepcopy(report)
+    fold = updated.get("mono_fold")
+    if not isinstance(fold, dict) or "mono_hf_delta_db" not in fold or "pahf" not in fold:
+        raise ValueError("stored measurements cannot produce PAHF v2")
+    preserved = fold.get("pahf")
+    refresh_pahf_v2(fold)
+    if not _same_number(fold.get("pahf"), preserved):
+        raise ValueError("PAHF v2 derivation changed version 1")
+    stamp_components(updated)
+    return updated
+
+
 def enrich_research(report: dict) -> dict:
     """Add broad research descriptors from stored bands. Does not read audio or rewrite PAHF."""
     updated = copy.deepcopy(report)
@@ -346,6 +387,7 @@ def _apply_research(updated: dict) -> None:
     fold.setdefault("spearman_definition", _SPEARMAN)
     fold.setdefault("downward_step_definition", _STEPS)
     fold.setdefault("hf_step_definition", _HF_STEP)
+    refresh_pahf_v2(fold)
 
 
 def _research_pending(report: dict) -> bool:
@@ -490,6 +532,7 @@ def _apply_pahf(fold: dict, *, origin: str) -> None:
     fold["pahf_scope"] = fold.get("pahf_scope") or "programme"
     fold["pahf_integration"] = fold.get("pahf_integration") or "linear_energy"
     fold["mono_fold_version"] = fold.get("mono_fold_version") or MONO_FOLD_VERSION
+    refresh_pahf_v2(fold)
 
 
 def _versions(report: dict) -> dict:
@@ -498,10 +541,65 @@ def _versions(report: dict) -> dict:
     loudness = report.get("loudness") if isinstance(report.get("loudness"), dict) else {}
     return {
         "pahf": fold.get("pahf_version") or PAHF_VERSION,
+        "pahf_v2": fold.get("pahf_v2_version"),
         "mono_fold": fold.get("mono_fold_version") or MONO_FOLD_VERSION,
         "scbi": scbi.get("version"),
         "loudness": loudness.get("implementation"),
     }
+
+
+def _validate_pahf_v2(fold: dict) -> None:
+    """Check version 2 when the record carries it. An older record may omit it."""
+    if "pahf_v2_static" not in fold and "pahf_v2" not in fold and "pahf_v2_version" not in fold:
+        return
+    if fold.get("pahf_v2_version") not in (None, PAHF_V2_VERSION):
+        raise ValueError("PAHF v2 version is not compatible")
+    temporal_known = "mono_hf_delta_window_count" in fold or "mono_hf_delta_window_p10_db" in fold
+    if fold.get("pahf_v2_origin") == "derived_static" and "mono_hf_delta_window_count" not in fold:
+        temporal_known = False
+    tail = fold.get("mono_hf_delta_window_p10_db") if temporal_known else None
+    expected = pahf_v2_fields(fold.get("mono_hf_delta_db"), fold.get("pahf"), tail, temporal_known=temporal_known)
+    for key in (
+        "pahf_v2",
+        "pahf_v2_static",
+        "pahf_v2_absolute_loss_db",
+        "pahf_v2_relative_penalty",
+        "pahf_v2_dynamic_excess_db",
+        "pahf_v2_tail_loss_db",
+    ):
+        if key in fold and not _same_number(fold.get(key), expected[key]):
+            raise ValueError("PAHF v2 does not match its stored inputs")
+    if "pahf_v2_origin" in fold and fold.get("pahf_v2_origin") != expected["pahf_v2_origin"]:
+        raise ValueError("PAHF v2 origin does not match its stored inputs")
+
+
+def _pahf_v2_complete(fold: dict) -> bool:
+    origin = fold.get("pahf_v2_origin")
+    if origin == "temporal":
+        if fold.get("mono_hf_delta_window_p10_db") is None:
+            return False
+    elif origin == "static_fallback":
+        if "mono_hf_delta_window_count" not in fold or fold.get("mono_hf_delta_window_p10_db") is not None:
+            return False
+        if fold.get("pahf_v2_dynamic_excess_db") is not None or fold.get("pahf_v2_tail_loss_db") is not None:
+            return False
+    else:
+        return False
+    temporal_known = True
+    expected = pahf_v2_fields(
+        fold.get("mono_hf_delta_db"),
+        fold.get("pahf"),
+        fold.get("mono_hf_delta_window_p10_db"),
+        temporal_known=temporal_known,
+    )
+    return all(_same_number(fold.get(key), expected[key]) for key in (
+        "pahf_v2",
+        "pahf_v2_static",
+        "pahf_v2_absolute_loss_db",
+        "pahf_v2_relative_penalty",
+        "pahf_v2_dynamic_excess_db",
+        "pahf_v2_tail_loss_db",
+    ))
 
 
 def _same_number(left, right) -> bool:

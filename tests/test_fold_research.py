@@ -37,6 +37,11 @@ _WINDOW_KEYS = (
     "pahf_window_p90_minus_p10",
     "mono_hf_minus_core_window_median_db",
     "mono_hf_minus_core_window_p10_db",
+    "mono_hf_delta_window_count",
+    "mono_hf_delta_window_valid_count",
+    "mono_hf_delta_window_p10_db",
+    "mono_hf_delta_window_median_db",
+    "mono_hf_delta_window_iqr_db",
 )
 
 

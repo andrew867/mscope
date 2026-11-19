@@ -333,6 +333,13 @@ _FOLD_KEYS = (
     "side_gradient_pct_per_oct",
     "mono_retention_above_6k_pct",
     "pahf",
+    "mono_hf_delta_db",
+    "pahf_v2",
+    "pahf_v2_static",
+    "pahf_v2_absolute_loss_db",
+    "pahf_v2_relative_penalty",
+    "pahf_v2_dynamic_excess_db",
+    "pahf_v2_tail_loss_db",
 )
 
 

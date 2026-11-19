@@ -168,6 +168,9 @@ def plain_report(report: dict) -> str:
     fold = report.get("mono_fold") or {}
     if fold:
         lines.append(f"pahf: {num(fold.get('pahf'), 6)}")
+        lines.append(f"pahf_v2: {num(fold.get('pahf_v2'), 6)}")
+        lines.append(f"pahf_v2_static: {num(fold.get('pahf_v2_static'), 6)}")
+        lines.append(f"mono_hf_delta_db: {num(fold.get('mono_hf_delta_db'), 4)}")
         lines.append(f"mono_fold_slope_db_per_oct: {num(fold.get('mono_fold_slope_db_per_oct'), 4)}")
         lines.append(f"mono_fold_slope_r2: {num(fold.get('mono_fold_slope_r2'), 4)}")
         lines.append(f"mono_hf_minus_core_db: {num(fold.get('mono_hf_minus_core_db'), 4)}")
@@ -209,8 +212,27 @@ def _fold_shape_lines(fold: dict) -> list[str]:
         f"  Fold slope           {_db_plain(fold.get('mono_fold_slope_db_per_oct'))} dB/oct",
         f"  Fold slope R²         {_fit_plain(fold.get('mono_fold_slope_r2'))}",
         f"  HF retention          {_percent_plain(fold.get('mono_retention_above_6k_pct'))}",
+        *_pahf_v2_lines(fold),
         f"  Side gradient         {_db_plain(fold.get('side_gradient_pct_per_oct'))} %/oct",
         f"  Side gradient R²       {_fit_plain(fold.get('side_gradient_r2'))}",
+    ]
+
+
+def _pahf_v2_lines(fold: dict) -> list[str]:
+    """Human section for the version 2 score. The number is not labeled as dB."""
+    origin = fold.get("pahf_v2_origin") or "null"
+    return [
+        "PAHF v2",
+        f"  full score          {_pahf_plain(fold.get('pahf_v2'))}",
+        f"  static score        {_pahf_plain(fold.get('pahf_v2_static'))}",
+        f"  absolute HF loss A  {_pahf_plain(fold.get('pahf_v2_absolute_loss_db'))}",
+        f"  relative penalty R  {_pahf_plain(fold.get('pahf_v2_relative_penalty'))}",
+        f"  dynamic excess D    {_pahf_plain(fold.get('pahf_v2_dynamic_excess_db'))}",
+        f"  p10 tail loss T     {_pahf_plain(fold.get('pahf_v2_tail_loss_db'))}",
+        f"  HF delta           {_db_plain(fold.get('mono_hf_delta_db'))} dB",
+        f"  HF delta p10       {_db_plain(fold.get('mono_hf_delta_window_p10_db'))} dB",
+        f"  HF retention        {_percent_plain(fold.get('mono_retention_above_6k_pct'))}",
+        f"  origin              {origin}",
     ]
 
 

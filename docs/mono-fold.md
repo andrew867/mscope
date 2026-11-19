@@ -105,6 +105,40 @@ The first is `2.88 × 0.85`. The stored value keeps full precision, so JSON may 
 
 Version 1 is frozen research methodology. Do not retune the coefficients because another formula separates a music corpus more neatly. If later evidence justifies a different formula, keep version 1 under the name PAHF and add a separately named descriptor, with a written reason for the change.
 
+PAHF v1 measures coherent preferential HF degradation relative to the musical core. It can be zero when the high-frequency region loses energy in the mono sum at about the same rate as the core, including when the whole mix loses energy together.
+
+## PAHF v2
+
+PAHF v2 adds absolute HF fold loss and a temporal lower-tail correction so substantial broadband or dynamically exposed HF loss does not disappear when HF-Core is near zero.
+
+```text
+A = max(0, -mono_hf_delta_db)
+R = PAHF v1
+T = max(0, -mono_hf_delta_window_p10_db)
+D = max(0, T - A)
+PAHF v2 score = A + R + D
+```
+
+`A` is the programme-integrated absolute HF loss. `mono_hf_delta_db` sums linear energy from 6 to 20 kHz and converts once. It is not the average of the 6–12 kHz and 12–20 kHz decibel readings. `mono_retention_above_6k_pct` stays beside it. The two describe the same region in different units, and neither is reconstructed from rounded display text.
+
+`R` is the stored version-1 PAHF. It is not recomputed with adjusted R², the high-resolution R², Spearman rho, or the slope magnitude.
+
+`T` is the lower tail of the 3.0 s / 1.0 s HF-delta windows. p10 is the more negative end. One anomalous window does not set the score. `D` is how much worse that tail is than the integrated absolute loss. Equivalently the full score is `max(A, T) + R`. The stored definition keeps `A + R + D` so the three components stay visible.
+
+A and D are in dB. R is a dB-like penalty weighted by R². The sum is a PAHF v2 score, not a physical dB measurement. The raw HF delta remains the dB measurement. Nothing in the formula is clipped.
+
+LRA and crest factor are not inputs to PAHF v2. They remain independent measurements used to test whether programme dynamics correlate with temporal mono-fold behavior. Stereo width, correlation, and the low-frequency score are independent as well. PAHF v2 is not a measure of artistic quality, and it is not tuned to chart position, radio longevity, genre, or era.
+
+`pahf_v2_static` is `A + R`. It is available whenever both components are. `pahf_v2_dynamic_excess_db` and `pahf_v2_tail_loss_db` are null when no valid p10 exists. They are not stored as zero to fill that gap.
+
+When a finished analysis has no valid 3-second HF-delta window, the full score falls back to the static score and `pahf_v2_origin` is `static_fallback`. A record that can supply A and R but has never stored the HF-delta windows keeps `pahf_v2` null and uses `derived_static`. That fallback is visible. A full score with a measured tail uses `temporal`.
+
+The HF-delta window uses the same 3.0 s duration, 1.0 s hop, and `(n - 1) * q / 100` percentile as the version-1 window distribution. A window enters it only when `mono_hf_delta_db` is finite under the existing 60 dB eligibility rule. Silence and absent HF energy increment `mono_hf_delta_window_count`, do not increment the valid count, and do not become 0 dB. `mono_hf_delta_window_method_version` is `"1"`. `pahf_v2_version` is `"2"`. A later change to this formula increments that version. Version 1 stays `"1"`.
+
+The live v1 line is unchanged. A wide terminal adds a second line with the session score, the static score, the dynamic excess, the current HF delta, and the integrated HF delta. The full score is not given a NOW label, because one 3-second window does not contain D. `F` adds the components, the p10, and HF retention under the existing research line. A finished text report has a PAHF v2 section that shows why the score is not zero.
+
+An existing version-1 record can gain A, R, and `pahf_v2_static` from `mono_hf_delta_db` and `pahf` without decoding. D, T, the full score, and the HF-delta percentiles require the source unless those window values are already stored. They are not filled from LRA, crest factor, or the version-1 PAHF windows. A complete version-1 corpus record stays skipped when version 2 is absent. Resume does not discard that work.
+
 The result keeps the Side gradient beside PAHF. Mono fold slope asks whether mono attenuation becomes progressively stronger with frequency. Side gradient asks whether Side energy itself increases with frequency. PAHF uses only the mono fold-down regression.
 
 ## What is left out

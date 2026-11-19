@@ -54,6 +54,18 @@ WINDOW_STRIDE_HOPS = 10
 # Formula version 1 is frozen: max(0, -mono_hf_minus_core_db) * R².
 # A later formula needs a new name. Do not retune this one against a corpus.
 PAHF_VERSION = "1"
+# Version 2 is a separate index. It does not replace or reinterpret version 1.
+# Score = A + R + D. A and D are dB. R is the version-1 penalty. The sum is not a dB measurement.
+PAHF_V2_VERSION = "2"
+PAHF_V2_DEFINITION = (
+    "A + R + D; "
+    "A = max(0, -mono_hf_delta_db); "
+    "R = pahf version 1; "
+    "T = max(0, -mono_hf_delta_window_p10_db); "
+    "D = max(0, T - A). "
+    "The result is a score assembled from those components, not a physical dB measurement."
+)
+HF_DELTA_WINDOW_METHOD_VERSION = "1"
 # Identity of the current fold regression. This is not a coefficient change.
 MONO_FOLD_VERSION = "1"
 # Supporting descriptors added beside version 1. They do not enter the product.
@@ -227,6 +239,32 @@ def window_distribution(pahf_values: list[float], hf_values: list[float], *, obs
     }
 
 
+def hf_delta_window_distribution(values: list[float], *, observed: int, valid: int) -> dict:
+    """Percentiles of valid window HF mono deltas. A lower percentile is more loss.
+
+    Invalid windows increment the count and stay out of the percentiles. They are
+    not stored as 0 dB. Position is ``(n - 1) * q / 100``.
+    """
+    clean = _finite_list(values)
+    p10 = _percentile(clean, 10)
+    p25 = _percentile(clean, 25)
+    p75 = _percentile(clean, 75)
+    p90 = _percentile(clean, 90)
+    return {
+        "mono_hf_delta_window_count": int(observed),
+        "mono_hf_delta_window_valid_count": int(valid),
+        "mono_hf_delta_window_min_db": None if not clean else float(min(clean)),
+        "mono_hf_delta_window_p10_db": p10,
+        "mono_hf_delta_window_p25_db": p25,
+        "mono_hf_delta_window_median_db": _percentile(clean, 50),
+        "mono_hf_delta_window_p75_db": p75,
+        "mono_hf_delta_window_p90_db": p90,
+        "mono_hf_delta_window_max_db": None if not clean else float(max(clean)),
+        "mono_hf_delta_window_iqr_db": None if p25 is None or p75 is None else float(p75 - p25),
+        "mono_hf_delta_window_method_version": HF_DELTA_WINDOW_METHOD_VERSION,
+    }
+
+
 def mono_fold_report(
     detail: list[dict] | None,
     bass: list[dict] | None = None,
@@ -269,7 +307,7 @@ def mono_fold_report(
         hr_version = HIGH_RESOLUTION_FOLD_VERSION
         hr_public = _hr_records(hr_prepared, hr_fit["rows"])
     pools = list(regions or []) + list(hypothesis or []) + list(detail or [])
-    return {
+    report = {
         "definition": "frequency-dependent mono fold-down attenuation",
         "slope_definition": _SLOPE,
         "aggregation": _AGGREGATION,
@@ -331,6 +369,7 @@ def mono_fold_report(
         "high_resolution_fold_method_version": hr_version,
         "high_resolution_bands": hr_public,
         **window_distribution([], [], observed=0, valid=0),
+        **hf_delta_window_distribution([], observed=0, valid=0),
         "side_gradient_pct_per_oct": side["slope"],
         "side_gradient_intercept_pct": side["intercept"],
         "side_gradient_r2": side["r2"],
@@ -339,6 +378,8 @@ def mono_fold_report(
         "mono_retention_core_pct": retention_core,
         **low,
     }
+    refresh_pahf_v2(report)
+    return report
 
 
 def pahf_value(hf_minus_core_db: float | None, r2: float | None, band_count: int | None) -> float | None:
@@ -353,6 +394,96 @@ def pahf_value(hf_minus_core_db: float | None, r2: float | None, band_count: int
     if weight is None:
         return None
     return max(0.0, -float(hf_minus_core_db)) * weight
+
+
+def absolute_hf_loss(hf_delta_db: float | None) -> float | None:
+    """A = max(0, -HF Δ). None stays None. A positive HF delta contributes 0."""
+    if hf_delta_db is None:
+        return None
+    try:
+        value = float(hf_delta_db)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return max(0.0, -value)
+
+
+def pahf_v2_fields(
+    hf_delta_db: float | None,
+    relative_penalty: float | None,
+    tail_p10_db: float | None,
+    *,
+    temporal_known: bool,
+) -> dict:
+    """Version 2 components. R is the stored version-1 PAHF, not a new fit.
+
+    ``temporal_known`` is false when the record has no HF-delta window distribution.
+    Missing temporal evidence leaves D, T, and the full score null. It is not
+    stored as D = 0. A measured distribution with no valid p10 uses the static
+    score and records that fallback.
+    """
+    absolute = absolute_hf_loss(hf_delta_db)
+    relative = _finite_or_none(relative_penalty)
+    static = None if absolute is None or relative is None else float(absolute + relative)
+    tail = None
+    dynamic = None
+    if temporal_known:
+        tail = absolute_hf_loss(tail_p10_db) if tail_p10_db is not None else None
+        # absolute_hf_loss(0) is 0. A missing p10 stays None, which is not T = 0.
+        if tail_p10_db is None:
+            tail = None
+        if absolute is not None and tail is not None:
+            dynamic = max(0.0, tail - absolute)
+    if static is None:
+        origin = None
+        full = None
+    elif not temporal_known:
+        origin = "derived_static"
+        full = None
+    elif tail is None:
+        origin = "static_fallback"
+        full = static
+    else:
+        origin = "temporal"
+        full = float(absolute + relative + dynamic)
+    return {
+        "pahf_v2": full,
+        "pahf_v2_static": static,
+        "pahf_v2_version": PAHF_V2_VERSION,
+        "pahf_v2_definition": PAHF_V2_DEFINITION,
+        "pahf_v2_absolute_loss_db": absolute,
+        "pahf_v2_relative_penalty": relative,
+        "pahf_v2_dynamic_excess_db": dynamic,
+        "pahf_v2_tail_loss_db": tail,
+        "pahf_v2_origin": origin,
+    }
+
+
+def refresh_pahf_v2(fold: dict) -> dict:
+    """Fill version 2 from the HF delta, version-1 PAHF, and a stored p10.
+
+    Version 1 fields are left as they are. A p10 is used only when this record
+    already carries the HF-delta window distribution.
+    """
+    temporal_known = "mono_hf_delta_window_count" in fold or "mono_hf_delta_window_p10_db" in fold
+    if fold.get("pahf_v2_origin") == "derived_static" and "mono_hf_delta_window_count" not in fold:
+        temporal_known = False
+    tail = fold.get("mono_hf_delta_window_p10_db") if temporal_known else None
+    fold.update(pahf_v2_fields(fold.get("mono_hf_delta_db"), fold.get("pahf"), tail, temporal_known=temporal_known))
+    return fold
+
+
+def _finite_or_none(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def _regression_weight(r2: float) -> float | None:

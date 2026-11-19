@@ -116,7 +116,7 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
 
 def render_text(state: dict, width: int = 100) -> str:
     # Height has to be set as well, or a non-interactive console ignores width and stays 80 columns.
-    console = Console(width=width, height=40, force_terminal=True, color_system=None, record=True)
+    console = Console(width=width, height=48, force_terminal=True, color_system=None, record=True)
     console.print(render_dashboard(state, width=width))
     return console.export_text()
 
@@ -308,8 +308,11 @@ class _FoldLine:
         else:
             text = f"PAHF {pahf}  HF {hf}  {_narrow_slope(block.get('mono_fold_slope_db_per_oct'))}  R² {fit}"
         yield Text(text, no_wrap=True, overflow="ellipsis")
+        if self.wide:
+            yield Text(_pahf2_line(block, programme), no_wrap=True, overflow="ellipsis")
         if self.wide and self.state.get("fold_detail"):
             yield Text(_fold_detail(block), no_wrap=True, overflow="ellipsis")
+            yield Text(_pahf2_detail(programme or block), no_wrap=True, overflow="ellipsis")
 
 
 def _level(value, signed: bool = False) -> str:
@@ -351,6 +354,37 @@ def _narrow_slope(value) -> str:
     if len(text) > 2 and text[1] == "0" and text[2] == ".":
         text = text[0] + text[2:]
     return f"{text}/oct"
+
+
+def _pahf2_line(window: dict, programme: dict) -> str:
+    """Session v2 beside the current HF delta. This is not a second NOW score."""
+    retain = window.get("mono_retention_above_6k_pct")
+    retain_text = "—" if retain is None else f"{float(retain):.0f}%"
+    return (
+        f"PAHF2 INT {_pahf_text(programme.get('pahf_v2'))}  "
+        f"STATIC {_pahf_text(programme.get('pahf_v2_static'))}  "
+        f"DYN {_pahf_text(programme.get('pahf_v2_dynamic_excess_db'))}  "
+        f"HFΔ NOW {_signed(window.get('mono_hf_delta_db'))} dB  "
+        f"INT {_signed(programme.get('mono_hf_delta_db'))} dB  "
+        f"HF RET {retain_text}"
+    )
+
+
+def _pahf2_detail(programme: dict) -> str:
+    """Version 2 components. They stay off the main screen until F is pressed."""
+    retain = programme.get("mono_retention_above_6k_pct")
+    retain_text = "—" if retain is None else f"{float(retain):.1f}%"
+    return (
+        f"PAHF2 static {_pahf_text(programme.get('pahf_v2_static'))}  "
+        f"full {_pahf_text(programme.get('pahf_v2'))}  "
+        f"A {_pahf_text(programme.get('pahf_v2_absolute_loss_db'))}  "
+        f"R {_pahf_text(programme.get('pahf_v2_relative_penalty'))}  "
+        f"D {_pahf_text(programme.get('pahf_v2_dynamic_excess_db'))}  "
+        f"T {_pahf_text(programme.get('pahf_v2_tail_loss_db'))}  "
+        f"HFΔ INT {_signed(programme.get('mono_hf_delta_db'))} dB  "
+        f"p10 {_signed(programme.get('mono_hf_delta_window_p10_db'))} dB  "
+        f"RET {retain_text}"
+    )
 
 
 def _fold_detail(block: dict) -> str:
