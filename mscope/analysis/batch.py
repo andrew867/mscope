@@ -24,6 +24,7 @@ from mscope.analysis.completeness import (
     count_actions,
     decide,
     derive_report,
+    enrich_research,
     mark_recomputed,
     report_is_current,
     stamp_components,
@@ -400,6 +401,8 @@ def _analyze_job(job: dict, config: AnalysisConfig, loudness_setup=None, measure
                 measure_true_peak=measure_loudness_true_peak,
             )
             stamp_components(report)
+        elif decision.mode == "enrich":
+            report = enrich_research(read_json(report_path))
         elif decision.mode == "derive+loudness":
             report = derive_report(read_json(report_path))
             report["loudness"] = loudness_for_file(

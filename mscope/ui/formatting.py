@@ -178,17 +178,45 @@ def plain_report(report: dict) -> str:
 
 
 def _fold_shape_lines(fold: dict) -> list[str]:
-    """Human grouping for a finished report. The compact live line stays separate."""
+    """Research grouping for a finished report. The compact live line stays separate."""
+    down = fold.get("mono_fold_downward_steps")
+    possible = fold.get("mono_fold_possible_steps")
+    steps = "null" if down is None or possible is None else f"{int(down)}/{int(possible)}"
     return [
         "Mono fold-down spectral shape",
         f"  PAHF                  {_pahf_plain(fold.get('pahf'))}",
         f"  HF-Core              {_db_plain(fold.get('mono_hf_minus_core_db'))} dB",
+        f"  HF-Step              {_db_plain(fold.get('mono_hf_step_db'))} dB",
+        "  Broad fit",
+        f"    slope               {_db_plain(fold.get('mono_fold_slope_db_per_oct'))} dB/oct",
+        f"    R²                   {_fit_plain(fold.get('mono_fold_slope_r2'))}",
+        f"    adjusted R²          {_fit_plain(fold.get('mono_fold_adjusted_r2'))}",
+        f"    Spearman rho        {_fit_plain(fold.get('mono_fold_spearman_rho'))}",
+        f"    fit bands             {_count_plain(fold.get('mono_fold_fit_band_count'))}",
+        f"    downward steps        {steps}",
+        "  High-resolution fit",
+        f"    slope               {_db_plain(fold.get('mono_fold_hr_slope_db_per_oct'))} dB/oct",
+        f"    R²                   {_fit_plain(fold.get('mono_fold_hr_r2'))}",
+        f"    adjusted R²          {_fit_plain(fold.get('mono_fold_hr_adjusted_r2'))}",
+        f"    Spearman rho        {_fit_plain(fold.get('mono_fold_hr_spearman_rho'))}",
+        f"    fit bands             {_count_plain(fold.get('mono_fold_hr_fit_band_count'))}",
+        "  Temporal",
+        f"    PAHF integrated       {_pahf_plain(fold.get('pahf'))}",
+        f"    PAHF median           {_pahf_plain(fold.get('pahf_window_median'))}",
+        f"    PAHF p90              {_pahf_plain(fold.get('pahf_window_p90'))}",
+        f"    PAHF IQR              {_pahf_plain(fold.get('pahf_window_iqr'))}",
         f"  Fold slope           {_db_plain(fold.get('mono_fold_slope_db_per_oct'))} dB/oct",
         f"  Fold slope R²         {_fit_plain(fold.get('mono_fold_slope_r2'))}",
         f"  HF retention          {_percent_plain(fold.get('mono_retention_above_6k_pct'))}",
         f"  Side gradient         {_db_plain(fold.get('side_gradient_pct_per_oct'))} %/oct",
         f"  Side gradient R²       {_fit_plain(fold.get('side_gradient_r2'))}",
     ]
+
+
+def _count_plain(value) -> str:
+    if value is None:
+        return "null"
+    return str(int(value))
 
 
 def _pahf_plain(value) -> str:

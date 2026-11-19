@@ -37,9 +37,18 @@ import math
 import numpy as np
 
 from mscope.dsp.numbers import finite, ratio_db
+from mscope.models.config import Band
 
 MIN_REGRESSION_BANDS = 3
 ENERGY_FLOOR_DB = 60.0
+# A step this close to zero is flat. Larger moves are upward or downward.
+FLAT_STEP_DB = 0.05
+# File-analysis windows. They follow the existing 0.1 s level hop: 30 hops and 10 hops.
+WINDOW_DURATION_SECONDS = 3.0
+WINDOW_HOP_SECONDS = 1.0
+WINDOW_LEVEL_HOP_SECONDS = 0.1
+WINDOW_HOP_COUNT = 30
+WINDOW_STRIDE_HOPS = 10
 # PAHF: Pillow-Attenuated High Frequency.
 # Confidence-weighted coherent high-frequency attenuation during mono fold-down.
 # Formula version 1 is frozen: max(0, -mono_hf_minus_core_db) * R².
@@ -47,6 +56,9 @@ ENERGY_FLOOR_DB = 60.0
 PAHF_VERSION = "1"
 # Identity of the current fold regression. This is not a coefficient change.
 MONO_FOLD_VERSION = "1"
+# Supporting descriptors added beside version 1. They do not enter the product.
+MONO_FOLD_METHOD_VERSION = "1"
+HIGH_RESOLUTION_FOLD_VERSION = "1"
 _R2_NOISE = 1e-9
 CORE_LOW_HZ = 250.0
 PRESENCE_LOW_HZ = 2000.0
@@ -82,9 +94,146 @@ _SLOPE = (
     "mono_fold_slope_full_db_per_oct includes the lower bands. "
     "This is a description of the measured shape, not an equalizer measurement."
 )
+_ADJUSTED = (
+    "adjusted_R² = 1 - (1 - R²) * (n - 1) / (n - 2), where n is the number of "
+    "bands in the primary fold fit. It is null when the fit is unavailable or n <= 2. "
+    "Raw R² is unchanged. PAHF version 1 still multiplies by raw R²."
+)
+_SPEARMAN = (
+    "Spearman rho is the rank correlation of log-frequency order with mono "
+    "fold attenuation on the same bands that entered the primary fit. "
+    "R² asks how linear the trend is. Rho asks how consistently monotonic it is. "
+    "Ties use average ranks. Rho is null when fewer than two bands are available "
+    "or when either ranking has no variation, including the case where every "
+    "eligible attenuation is tied. It is not part of PAHF version 1."
+)
+_STEPS = (
+    "Downward, upward, and flat steps compare eligible bands that are neighbors "
+    "in frequency order. A band that is missing or ineligible breaks the chain "
+    "and is not compared across. A higher band is downward when its mono delta "
+    f"is more than {FLAT_STEP_DB:.2f} dB more negative than the band below it, "
+    f"upward when it is more than {FLAT_STEP_DB:.2f} dB less negative, and flat otherwise. "
+    "possible_steps counts those neighbor pairs. This is a count, not a score."
+)
+_HF_STEP = (
+    "mono_hf_step_db = mono_hf_delta_db - mono_presence_delta_db. "
+    "Presence is 2-6 kHz and HF is 6-20 kHz. A negative value means the HF "
+    "region is attenuated more than the presence region. This is a diagnostic, "
+    "not a detector, and it does not replace mono_hf_minus_core_db."
+)
+HR_FIELDS = (
+    "mono_fold_hr_slope_db_per_oct",
+    "mono_fold_hr_r2",
+    "mono_fold_hr_adjusted_r2",
+    "mono_fold_hr_spearman_rho",
+    "mono_fold_hr_fit_band_count",
+    "high_resolution_fold_method_version",
+    "high_resolution_bands",
+)
 
 
-def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, hypothesis: list[dict] | None = None) -> dict:
+def third_octave_bands(start_hz: float = 250.0, stop_hz: float = 16000.0) -> tuple[Band, ...]:
+    """Geometric 1/3-octave centers from 250 Hz through 16 kHz.
+
+    Edges meet: each band is ``center / 2^(1/6)`` to ``center * 2^(1/6)``.
+    These bands are not part of the display table or the configuration hash.
+    """
+    half = 2.0 ** (1.0 / 6.0)
+    bands = []
+    for index in range(0, 64):
+        center = float(start_hz) * (2.0 ** (index / 3.0))
+        if center > float(stop_hz) * (1.0 + 1e-9):
+            break
+        low = center / half
+        high = center * half
+        bands.append(Band(f"hr_{index}", low, high, f"{center:.1f} Hz"))
+    return tuple(bands)
+
+
+THIRD_OCTAVE_BANDS = third_octave_bands()
+
+
+def adjusted_r2(r2: float | None, count: int | None) -> float | None:
+    """One-predictor adjusted R². Null when the fit or the sample size cannot support it."""
+    if r2 is None or count is None:
+        return None
+    n = int(count)
+    if n <= 2:
+        return None
+    try:
+        value = float(r2)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    adjusted = 1.0 - (1.0 - value) * (n - 1) / (n - 2)
+    if not math.isfinite(adjusted):
+        return None
+    return adjusted
+
+
+def spearman_rho(x_values, y_values) -> float | None:
+    """Spearman rank correlation with average ranks for ties. Null when a ranking does not vary."""
+    x_list = [float(value) for value in x_values]
+    y_list = [float(value) for value in y_values]
+    if len(x_list) != len(y_list) or len(x_list) < 2:
+        return None
+    if not all(math.isfinite(value) for value in x_list + y_list):
+        return None
+    x_ranks = _average_ranks(np.asarray(x_list, dtype=np.float64))
+    y_ranks = _average_ranks(np.asarray(y_list, dtype=np.float64))
+    x_centered = x_ranks - float(np.mean(x_ranks))
+    y_centered = y_ranks - float(np.mean(y_ranks))
+    denom = math.sqrt(float(np.dot(x_centered, x_centered)) * float(np.dot(y_centered, y_centered)))
+    if denom <= 0.0:
+        return None
+    rho = float(np.dot(x_centered, y_centered) / denom)
+    if not math.isfinite(rho):
+        return None
+    if 1.0 < rho <= 1.0 + 1e-9:
+        return 1.0
+    if -1.0 - 1e-9 <= rho < -1.0:
+        return -1.0
+    if rho < -1.0 or rho > 1.0:
+        return None
+    return rho
+
+
+def window_distribution(pahf_values: list[float], hf_values: list[float], *, observed: int, valid: int) -> dict:
+    """Percentiles of valid window PAHF samples. Invalid windows stay out of the percentiles."""
+    pahf = _finite_list(pahf_values)
+    hf = _finite_list(hf_values)
+    p10 = _percentile(pahf, 10)
+    p25 = _percentile(pahf, 25)
+    p75 = _percentile(pahf, 75)
+    p90 = _percentile(pahf, 90)
+    return {
+        "pahf_window_count": int(observed),
+        "pahf_window_valid_count": int(valid),
+        "pahf_window_min": None if not pahf else float(min(pahf)),
+        "pahf_window_p10": p10,
+        "pahf_window_p25": p25,
+        "pahf_window_median": _percentile(pahf, 50),
+        "pahf_window_p75": p75,
+        "pahf_window_p90": p90,
+        "pahf_window_max": None if not pahf else float(max(pahf)),
+        "pahf_window_iqr": None if p25 is None or p75 is None else float(p75 - p25),
+        "pahf_window_p90_minus_p10": None if p10 is None or p90 is None else float(p90 - p10),
+        "mono_hf_minus_core_window_median_db": _percentile(hf, 50),
+        "mono_hf_minus_core_window_p10_db": _percentile(hf, 10),
+        "window_duration_seconds": WINDOW_DURATION_SECONDS,
+        "window_hop_seconds": WINDOW_HOP_SECONDS,
+        "window_level_hop_seconds": WINDOW_LEVEL_HOP_SECONDS,
+    }
+
+
+def mono_fold_report(
+    detail: list[dict] | None,
+    bass: list[dict] | None = None,
+    hypothesis: list[dict] | None = None,
+    high_resolution: list[dict] | None = None,
+    regions: list[dict] | None = None,
+) -> dict:
     """Build the fold description from bands that already exist."""
     rows = [_row(item) for item in detail or []]
     prepared = [row for row in rows if row is not None]
@@ -101,6 +250,25 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
     retention_hf = _hypothesis_retention(hypothesis or [])
     retention_core = _spectral_retention(prepared, CORE_LOW_HZ, CORE_HIGH_HZ)
     hf_minus_core = None if hf is None or core is None else hf - core
+    hf_step = None if hf is None or presence is None else hf - presence
+    shape = _shape_descriptors(core_hf_rows, core_hf["rows"])
+    if high_resolution is None:
+        hr_slope = hr_r2 = hr_adjusted = hr_rho = hr_count = None
+        hr_version = None
+        hr_public = None
+    else:
+        hr_prepared = [row for row in (_row(item) for item in high_resolution) if row is not None]
+        _mark_eligible(hr_prepared)
+        hr_fit = _fit([row for row in hr_prepared if _eligible_energy(row)], "stereo_energy", "mono_delta_db")
+        hr_shape = _shape_descriptors(hr_prepared, hr_fit["rows"])
+        hr_slope = hr_fit["slope"]
+        hr_r2 = hr_fit["r2"]
+        hr_adjusted = adjusted_r2(hr_fit["r2"], hr_fit["count"])
+        hr_rho = hr_shape["rho"]
+        hr_count = hr_fit["count"]
+        hr_version = HIGH_RESOLUTION_FOLD_VERSION
+        hr_public = [_public_band(row) for row in hr_prepared]
+    pools = list(regions or []) + list(hypothesis or []) + list(detail or [])
     return {
         "definition": "frequency-dependent mono fold-down attenuation",
         "slope_definition": _SLOPE,
@@ -119,6 +287,14 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
         "mono_fold_slope_intercept_db": core_hf["intercept"],
         "mono_fold_slope_r2": core_hf["r2"],
         "mono_fold_slope_band_count": core_hf["count"],
+        "mono_fold_fit_band_count": core_hf["count"],
+        "mono_fold_adjusted_r2": adjusted_r2(core_hf["r2"], core_hf["count"]),
+        "mono_fold_spearman_rho": shape["rho"],
+        "mono_fold_downward_steps": shape["down"],
+        "mono_fold_upward_steps": shape["up"],
+        "mono_fold_flat_steps": shape["flat"],
+        "mono_fold_possible_steps": shape["possible"],
+        "flat_step_tolerance_db": FLAT_STEP_DB,
         "mono_fold_slope_core_hf_db_per_oct": core_hf["slope"],
         "mono_fold_slope_core_hf_intercept_db": core_hf["intercept"],
         "mono_fold_slope_core_hf_r2": core_hf["r2"],
@@ -131,6 +307,10 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
         "mono_presence_delta_db": presence,
         "mono_hf_delta_db": hf,
         "mono_hf_minus_core_db": hf_minus_core,
+        "mono_hf_step_db": hf_step,
+        "mono_core_corr": _region_correlation(pools, CORE_LOW_HZ, CORE_HIGH_HZ),
+        "mono_presence_corr": _region_correlation(pools, PRESENCE_LOW_HZ, PRESENCE_HIGH_HZ),
+        "mono_hf_corr": _region_correlation(pools, HF_LOW_HZ, 20000.0, name="high"),
         "pahf": pahf_value(hf_minus_core, core_hf["r2"], core_hf["count"]),
         "pahf_version": PAHF_VERSION,
         "pahf_definition": "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2",
@@ -138,6 +318,19 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
         "pahf_scope": "programme",
         "pahf_integration": "linear_energy",
         "mono_fold_version": MONO_FOLD_VERSION,
+        "mono_fold_method_version": MONO_FOLD_METHOD_VERSION,
+        "adjusted_r2_definition": _ADJUSTED,
+        "spearman_definition": _SPEARMAN,
+        "downward_step_definition": _STEPS,
+        "hf_step_definition": _HF_STEP,
+        "mono_fold_hr_slope_db_per_oct": hr_slope,
+        "mono_fold_hr_r2": hr_r2,
+        "mono_fold_hr_adjusted_r2": hr_adjusted,
+        "mono_fold_hr_spearman_rho": hr_rho,
+        "mono_fold_hr_fit_band_count": hr_count,
+        "high_resolution_fold_method_version": hr_version,
+        "high_resolution_bands": hr_public,
+        **window_distribution([], [], observed=0, valid=0),
         "side_gradient_pct_per_oct": side["slope"],
         "side_gradient_intercept_pct": side["intercept"],
         "side_gradient_r2": side["r2"],
@@ -262,7 +455,7 @@ def _eligible_named(row: dict, energy_key: str) -> bool:
 
 
 def _fit(rows: list[dict], energy_key: str, value_key: str) -> dict:
-    empty = {"slope": None, "intercept": None, "r2": None, "count": 0}
+    empty = {"slope": None, "intercept": None, "r2": None, "count": 0, "rows": []}
     usable = []
     for row in rows:
         value = row.get(value_key)
@@ -279,6 +472,7 @@ def _fit(rows: list[dict], energy_key: str, value_key: str) -> dict:
     kept = [row for row in usable if float(row[energy_key]) >= floor]
     if len(kept) < MIN_REGRESSION_BANDS:
         empty["count"] = len(kept)
+        empty["rows"] = kept
         return empty
     centers = np.array([math.log2(math.sqrt(row["low_hz"] * row["high_hz"])) for row in kept], dtype=np.float64)
     values = np.array([float(row[value_key]) for row in kept], dtype=np.float64)
@@ -297,8 +491,10 @@ def _fit(rows: list[dict], energy_key: str, value_key: str) -> dict:
     else:
         r2 = 1.0 - ss_res / ss_tot
     if not math.isfinite(slope) or not math.isfinite(intercept) or not math.isfinite(r2):
+        empty["count"] = int(centers.size)
+        empty["rows"] = kept
         return empty
-    return {"slope": slope, "intercept": intercept, "r2": r2, "count": int(centers.size)}
+    return {"slope": slope, "intercept": intercept, "r2": r2, "count": int(centers.size), "rows": kept}
 
 
 def _aggregate(rows: list[dict], low_hz: float, high_hz: float | None) -> float | None:
@@ -366,6 +562,97 @@ def _low_frequency(bass: list[dict], detail: list[dict]) -> dict:
         "lf_mono_delta_db": lf_delta,
         "lf_sub_mono_delta_db": None if sub is None else sub["mono_delta_db"],
     }
+
+
+def _shape_descriptors(ordered_rows: list[dict], kept_rows: list[dict]) -> dict:
+    """Spearman and neighbor steps for the bands that entered one fit."""
+    kept = {id(row) for row in kept_rows}
+    ordered = sorted(ordered_rows, key=lambda row: (row["low_hz"], row["high_hz"]))
+    down = up = flat = possible = 0
+    for left, right in zip(ordered, ordered[1:]):
+        if id(left) not in kept or id(right) not in kept:
+            continue
+        if left["mono_delta_db"] is None or right["mono_delta_db"] is None:
+            continue
+        possible += 1
+        delta = float(right["mono_delta_db"]) - float(left["mono_delta_db"])
+        if delta < -FLAT_STEP_DB:
+            down += 1
+        elif delta > FLAT_STEP_DB:
+            up += 1
+        else:
+            flat += 1
+    usable = [
+        row
+        for row in kept_rows
+        if row["mono_delta_db"] is not None and row["low_hz"] > 0.0 and row["high_hz"] > row["low_hz"]
+    ]
+    usable.sort(key=lambda row: math.log2(math.sqrt(row["low_hz"] * row["high_hz"])))
+    rho = spearman_rho(
+        [math.log2(math.sqrt(row["low_hz"] * row["high_hz"])) for row in usable],
+        [float(row["mono_delta_db"]) for row in usable],
+    )
+    return {"rho": rho, "down": down, "up": up, "flat": flat, "possible": possible}
+
+
+def _region_correlation(pools: list[dict], low_hz: float, high_hz: float, name: str | None = None) -> float | None:
+    """Correlation of the one band whose edges match, otherwise the named band."""
+    named = None
+    for item in pools:
+        if not isinstance(item, dict):
+            continue
+        if name is not None and item.get("name") == name and named is None:
+            named = finite(item.get("correlation"))
+        low = finite(item.get("low_hz"))
+        high = finite(item.get("high_hz"))
+        if low is None or high is None:
+            continue
+        if abs(low - low_hz) <= 1e-6 and abs(high - high_hz) <= 1e-6:
+            return finite(item.get("correlation"))
+    return named
+
+
+def _average_ranks(values: np.ndarray) -> np.ndarray:
+    order = np.argsort(values, kind="mergesort")
+    ranks = np.empty(values.size, dtype=np.float64)
+    start = 0
+    while start < values.size:
+        stop = start + 1
+        while stop < values.size and values[order[stop]] == values[order[start]]:
+            stop += 1
+        average = 0.5 * ((start + 1) + stop)
+        for index in range(start, stop):
+            ranks[order[index]] = average
+        start = stop
+    return ranks
+
+
+def _percentile(values: list[float], quantile: float) -> float | None:
+    """Linear percentile. Position is (n - 1) * q / 100."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return float(ordered[0])
+    position = (len(ordered) - 1) * (float(quantile) / 100.0)
+    low = int(math.floor(position))
+    high = int(math.ceil(position))
+    if low == high:
+        return float(ordered[low])
+    weight = position - low
+    return float(ordered[low] * (1.0 - weight) + ordered[high] * weight)
+
+
+def _finite_list(values: list[float]) -> list[float]:
+    clean = []
+    for value in values:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(number):
+            clean.append(number)
+    return clean
 
 
 def _source(rows: list[dict]) -> str | None:

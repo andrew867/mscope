@@ -22,7 +22,7 @@ from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, low_frequency_compact,
 from mscope.capture.base import AudioSource
 from mscope.capture.ring_buffer import RingBuffer
 from mscope.dsp.correlation import correlation
-from mscope.dsp.fold import mono_fold_report
+from mscope.dsp.fold import HR_FIELDS, mono_fold_report
 from mscope.dsp.levels import RollingLevelWindow, attach_band_levels, edge_key
 from mscope.dsp.matrix import as_stereo
 from mscope.dsp.numbers import db_to_amplitude
@@ -233,6 +233,7 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
             with lock:
                 snapshot["scbi_reset_until"] = state.get("scbi_reset_until")
                 snapshot["scbi_debug"] = bool(state.get("scbi_debug"))
+                snapshot["fold_detail"] = bool(state.get("fold_detail"))
                 state["snapshot"] = snapshot
             if meter is not None and live_log is not None:
                 for interval in meter.push(left, right):
@@ -331,7 +332,12 @@ def _snapshot(
         # The view above is spectral only. NOW has to use the same rolling
         # band sums as the table, or the slope and PAHF stay blank while
         # MONO Δ is already on screen. INT stays on the session accumulator.
-        model["mono_fold"] = _window_fold(report, overlay)
+        window_fold = _window_fold(report, overlay)
+        spectral_fold = report.get("mono_fold") or {}
+        for key in HR_FIELDS:
+            if key in spectral_fold:
+                window_fold[key] = spectral_fold[key]
+        model["mono_fold"] = window_fold
         for band in model["bands"]:
             extra = overlay.get(edge_key(float(band["low_hz"]), float(band["high_hz"])))
             if extra:
@@ -609,6 +615,9 @@ def _watch_reset(stop: threading.Event, state: dict, lock: threading.Lock, termi
             elif key in {"o", "O"}:
                 with lock:
                     state["loudness_page"] = not bool(state.get("loudness_page"))
+            elif key in {"f", "F"}:
+                with lock:
+                    state["fold_detail"] = not bool(state.get("fold_detail"))
             elif key == "\x03":
                 # The byte shows up when ISIG is off. Treat it as Ctrl-C.
                 with lock:

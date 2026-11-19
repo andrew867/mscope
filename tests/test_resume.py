@@ -187,3 +187,56 @@ def test_summary_counts_a_backfilled_file_once(tmp_path):
     assert summary["counts"]["physical_files"] == 2
     assert summary["statistics"]["pahf"]["valid_count"] == 2
     assert [row["relative_path"] for row in summary["files"]].count("a.wav") == 1
+
+
+def test_old_complete_records_gain_broad_descriptors_without_decoding(tmp_path, monkeypatch):
+    from mscope.dsp.fold import adjusted_r2
+
+    root = tmp_path / "Audio"
+    root.mkdir()
+    wide_highs(root / "song.wav", seconds=0.4)
+    config = _config()
+    run_batch(root, config, workers=1, recursive=False)
+    report_path = root / "mscope" / "song.wav.mscope.json"
+    original = json.loads(report_path.read_text(encoding="utf-8"))
+    fold = original["mono_fold"]
+    pahf = fold["pahf"]
+    slope = fold["mono_fold_slope_db_per_oct"]
+    r2 = fold["mono_fold_slope_r2"]
+    count = fold["mono_fold_slope_band_count"]
+    for key in (
+        "mono_fold_fit_band_count",
+        "mono_fold_adjusted_r2",
+        "mono_fold_spearman_rho",
+        "mono_fold_downward_steps",
+        "mono_fold_possible_steps",
+        "mono_hf_step_db",
+        "mono_fold_hr_slope_db_per_oct",
+        "mono_fold_hr_r2",
+        "mono_fold_hr_spearman_rho",
+        "mono_fold_hr_fit_band_count",
+        "high_resolution_bands",
+        "pahf_window_median",
+    ):
+        fold.pop(key, None)
+    report_path.write_text(json.dumps(original), encoding="utf-8")
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("enrichment decoded the source")
+
+    monkeypatch.setattr("mscope.analysis.batch.analyze_file", forbidden)
+    monkeypatch.setattr("mscope.analysis.batch.loudness_for_file", forbidden)
+    second = run_batch(root, config, workers=1, recursive=False)
+    assert second["results"][0]["action"] == "BACKFILL"
+    restored = json.loads(report_path.read_text(encoding="utf-8"))
+    restored_fold = restored["mono_fold"]
+    assert restored_fold["pahf"] == pahf
+    assert restored_fold["mono_fold_slope_db_per_oct"] == slope
+    assert restored_fold["pahf_origin"] == "original"
+    assert restored_fold["mono_fold_adjusted_r2"] == pytest.approx(adjusted_r2(r2, count))
+    assert restored_fold["mono_fold_fit_band_count"] == count
+    assert "mono_fold_hr_r2" not in restored_fold
+    assert "pahf_window_median" not in restored_fold
+    assert list(report_path.parent.glob("*.tmp")) == []
+    third = run_batch(root, config, workers=1, recursive=False)
+    assert third["results"][0]["action"] == "SKIP"

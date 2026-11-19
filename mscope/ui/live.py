@@ -308,6 +308,8 @@ class _FoldLine:
         else:
             text = f"PAHF {pahf}  HF {hf}  {_narrow_slope(block.get('mono_fold_slope_db_per_oct'))}  R² {fit}"
         yield Text(text, no_wrap=True, overflow="ellipsis")
+        if self.wide and self.state.get("fold_detail"):
+            yield Text(_fold_detail(block), no_wrap=True, overflow="ellipsis")
 
 
 def _level(value, signed: bool = False) -> str:
@@ -349,6 +351,19 @@ def _narrow_slope(value) -> str:
     if len(text) > 2 and text[1] == "0" and text[2] == ".":
         text = text[0] + text[2:]
     return f"{text}/oct"
+
+
+def _fold_detail(block: dict) -> str:
+    """One research line. It stays off the main screen until F is pressed."""
+    down = block.get("mono_fold_downward_steps")
+    possible = block.get("mono_fold_possible_steps")
+    steps = "—" if down is None or possible is None else f"{int(down)}/{int(possible)}"
+    return (
+        f"ADJ {_r2(block.get('mono_fold_adjusted_r2'))}  "
+        f"ρ {_r2(block.get('mono_fold_spearman_rho'))}  "
+        f"BANDS {_count(block.get('mono_fold_fit_band_count'))}  "
+        f"DOWN {steps}"
+    )
 
 
 def _r2(value) -> str:

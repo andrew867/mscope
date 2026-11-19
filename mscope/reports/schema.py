@@ -166,6 +166,8 @@ REPORT_SCHEMA = {
                 "per-band measurements. pahf is the version-1 derived descriptor "
                 "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2, taken from programme-integrated "
                 "linear energy rather than an average of window values. "
+                "Supporting fields such as adjusted R², Spearman rho, HF-step, and window "
+                "percentiles describe the same measurement and are not part of the product. "
                 "Optional. Not a 0 to 100 index and not part of the configuration hash. "
                 "Schema version stays 1.0."
             ),

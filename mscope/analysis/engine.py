@@ -6,6 +6,7 @@ already left the capture thread.
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
 
 import numpy as np
@@ -17,10 +18,16 @@ from mscope.analysis.scbi import HOP_SECONDS, INCLUDE_SCBI_LEGACY
 from mscope.analysis.temporal import BassTemporal
 from mscope.dsp.correlation import correlation, series_stats
 from mscope.dsp.energy import EnergyAccumulator, crest_db, stereo_metrics
-from mscope.dsp.levels import BandLevelTracker, attach_band_levels
+from mscope.dsp.levels import BandLevelTracker, absolute_fields, attach_band_levels, edge_key, metrics_from_sums
 from mscope.dsp.low_frequency import LF_DIAGNOSTIC_BANDS, apply_low_frequency_levels
 from mscope.analysis.completeness import stamp_components
-from mscope.dsp.fold import mono_fold_report
+from mscope.dsp.fold import (
+    THIRD_OCTAVE_BANDS,
+    WINDOW_HOP_COUNT,
+    WINDOW_STRIDE_HOPS,
+    mono_fold_report,
+    window_distribution,
+)
 from mscope.dsp.loudness import LoudnessMeter, TruePeakTracker
 from mscope.loudness.profiles import interpret, setup_from_names
 from mscope.dsp.numbers import amplitude_dbfs, db_to_amplitude, mean_square_dbfs
@@ -99,6 +106,7 @@ class StreamingAnalyzer:
         )
         self.true_peak = TruePeakTracker(config.true_peak_oversample) if config.true_peak else None
         self._closed = False
+        self._reset_window_stats()
 
     def reset_scbi_history(self) -> None:
         """Clear the programme score. File boundaries do this by using a new analyzer."""
@@ -114,6 +122,92 @@ class StreamingAnalyzer:
         self.welch.reset()
         if self.levels is not None:
             self.levels.reset()
+        self._reset_window_stats()
+
+    def _reset_window_stats(self) -> None:
+        self._window_ring: deque = deque(maxlen=WINDOW_HOP_COUNT)
+        self._window_index = 0
+        self._window_observed = 0
+        self._window_pahf: list[float] = []
+        self._window_hf: list[float] = []
+
+    def _observe_window_hop(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
+        """Keep one level hop. Every 1 s after the first 3 s, score that window."""
+        frames = int(raw_left.shape[0])
+        if frames <= 0:
+            return
+        bands = {}
+        for key, stats in edges.items():
+            bands[key] = (
+                float(stats.get("sum_sq_l") or 0.0),
+                float(stats.get("sum_sq_r") or 0.0),
+                float(stats.get("sum_sq_m") or 0.0),
+                float(stats.get("sum_sq_s") or 0.0),
+                int(stats.get("frames") or 0),
+            )
+        self._window_ring.append((frames, float(np.dot(raw_left, raw_left) + np.dot(raw_right, raw_right)), bands))
+        self._window_index += 1
+        if self._window_index < WINDOW_HOP_COUNT:
+            return
+        if (self._window_index - WINDOW_HOP_COUNT) % WINDOW_STRIDE_HOPS != 0:
+            return
+        self._emit_window()
+
+    def _emit_window(self) -> None:
+        frames = 0
+        sum_sq = 0.0
+        totals: dict[tuple[float, float], list] = {}
+        for hop_frames, hop_sum, bands in self._window_ring:
+            frames += int(hop_frames)
+            sum_sq += float(hop_sum)
+            for key, parts in bands.items():
+                bucket = totals.get(key)
+                if bucket is None:
+                    bucket = [0.0, 0.0, 0.0, 0.0, 0]
+                    totals[key] = bucket
+                for index in range(4):
+                    bucket[index] += parts[index]
+                bucket[4] += parts[4]
+        self._window_observed += 1
+        stereo_energy = 0.0 if frames <= 0 else 0.5 * sum_sq / float(frames)
+        if mean_square_dbfs(stereo_energy) is None:
+            return
+        silence = db_to_amplitude(self.config.silence_dbfs)
+        items = []
+        for band in self.config.bands:
+            key = edge_key(band.low_hz, band.high_hz)
+            bucket = totals.get(key)
+            if bucket is None or bucket[4] <= 0:
+                items.append({"name": band.name, "low_hz": band.low_hz, "high_hz": band.high_hz})
+                continue
+            metrics = metrics_from_sums(
+                {
+                    "frames": bucket[4],
+                    "sum_sq_l": bucket[0],
+                    "sum_sq_r": bucket[1],
+                    "sum_sq_m": bucket[2],
+                    "sum_sq_s": bucket[3],
+                    "peak_l": 0.0,
+                    "peak_r": 0.0,
+                    "peak_m": 0.0,
+                    "peak_s": 0.0,
+                },
+                silence_amplitude=silence,
+                clip_threshold=self.config.clip_threshold,
+            )
+            items.append(
+                {
+                    "name": band.name,
+                    "low_hz": band.low_hz,
+                    "high_hz": band.high_hz,
+                    **absolute_fields(metrics),
+                }
+            )
+        fold = mono_fold_report(items)
+        if fold.get("pahf") is None or fold.get("mono_hf_minus_core_db") is None:
+            return
+        self._window_pahf.append(float(fold["pahf"]))
+        self._window_hf.append(float(fold["mono_hf_minus_core_db"]))
 
     def programme_mono_fold(self) -> dict:
         """Fold and PAHF from energy accumulated so far. This does not finalize the analyzer."""
@@ -127,12 +221,22 @@ class StreamingAnalyzer:
             detail = _measure_bands(spectra, self.config.bands)
             hypothesis = _measure_bands(spectra, self.config.hypothesis_bands)
             bass = _bass(spectra, self.config.bass_cutoffs_hz)
+            regions = _measure_bands(spectra, self.config.core_bands)
+            high_resolution = _measure_bands(spectra, THIRD_OCTAVE_BANDS)
             metrics = stereo_metrics(self.energy)
             level_report = {} if self.levels is None else self.levels.report(metrics["stereo_rms_dbfs"])
             for collection in (detail, hypothesis, bass):
                 attach_band_levels(collection, level_report)
-            fold = mono_fold_report(detail, bass, hypothesis)
+            fold = mono_fold_report(detail, bass, hypothesis, high_resolution, regions)
         fold["pahf_scope"] = self.integration_scope
+        fold.update(
+            window_distribution(
+                self._window_pahf,
+                self._window_hf,
+                observed=self._window_observed,
+                valid=len(self._window_pahf),
+            )
+        )
         return fold
 
     def process(self, left: np.ndarray, right: np.ndarray) -> None:
@@ -142,9 +246,11 @@ class StreamingAnalyzer:
             raise ValueError("Left and right must have the same number of samples")
         self.energy.push(left, right)
         self.last_level_hop = {} if self.levels is None else self.levels.push(left, right)
-        if self.temporal is not None and self.levels is not None:
+        if self.levels is not None:
             for raw_left, raw_right, edges in self.levels.completed_hops:
-                self.temporal.observe(raw_left, raw_right, edges)
+                if self.temporal is not None:
+                    self.temporal.observe(raw_left, raw_right, edges)
+                self._observe_window_hop(raw_left, raw_right, edges)
             self.levels.completed_hops = []
         self.welch.push(left, right)
         self._correlation.push(left, right, _correlation_record)

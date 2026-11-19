@@ -319,8 +319,17 @@ def test_pahf_folder_distribution_has_no_quality_bins():
 
 _FOLD_KEYS = (
     "mono_hf_minus_core_db",
+    "mono_hf_step_db",
     "mono_fold_slope_db_per_oct",
     "mono_fold_slope_r2",
+    "mono_fold_adjusted_r2",
+    "mono_fold_spearman_rho",
+    "mono_fold_fit_band_count",
+    "mono_fold_downward_steps",
+    "mono_fold_possible_steps",
+    "mono_fold_hr_slope_db_per_oct",
+    "mono_fold_hr_r2",
+    "mono_fold_hr_spearman_rho",
     "side_gradient_pct_per_oct",
     "mono_retention_above_6k_pct",
     "pahf",

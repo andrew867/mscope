@@ -31,7 +31,18 @@ from dataclasses import dataclass
 from mscope import EXPERIMENTAL_FORMULA_VERSION, SCHEMA_VERSION, __version__
 from mscope.dsp.chromaprint_stream import chromaprint_status
 from mscope.dsp.fingerprint import FINGERPRINT_ALGORITHM
-from mscope.dsp.fold import MONO_FOLD_VERSION, PAHF_VERSION, mono_fold_report, pahf_value
+from mscope.dsp.fold import (
+    MONO_FOLD_METHOD_VERSION,
+    MONO_FOLD_VERSION,
+    PAHF_VERSION,
+    _ADJUSTED,
+    _HF_STEP,
+    _SPEARMAN,
+    _STEPS,
+    adjusted_r2,
+    mono_fold_report,
+    pahf_value,
+)
 from mscope.loudness.bs1770 import IMPLEMENTATION_ID
 from mscope.reports.json_writer import read_json
 
@@ -56,6 +67,14 @@ _FOLD_KEYS = (
     "mono_retention_above_6k_pct",
 )
 _PAHF_INPUTS = ("mono_hf_minus_core_db", "mono_fold_slope_r2", "mono_fold_slope_band_count")
+_RESEARCH_KEYS = (
+    "mono_fold_fit_band_count",
+    "mono_fold_adjusted_r2",
+    "mono_fold_spearman_rho",
+    "mono_fold_downward_steps",
+    "mono_fold_possible_steps",
+    "mono_hf_step_db",
+)
 _ACTIONS = ("SKIP", "NEW", "BACKFILL", "REPAIR", "FAIL")
 
 
@@ -161,6 +180,8 @@ def derive_report(report: dict) -> dict:
         updated["mono_fold"] = rebuilt
     else:
         raise ValueError("stored measurements cannot produce PAHF")
+    if _research_pending(updated):
+        _apply_research(updated)
     stamp_components(updated)
     validate_report(updated)
     return updated
@@ -263,7 +284,77 @@ def _from_components(report: dict, components: dict, versions: dict, *, lufs: bo
         )
     if loudness_bad:
         return Decision("BACKFILL", "loudness", "loudness is absent", components, versions)
+    if _research_pending(report):
+        return Decision(
+            "BACKFILL",
+            "enrich",
+            "broad fold descriptors can be derived from the stored record",
+            components,
+            versions,
+        )
     return Decision("SKIP", "none", "record is complete", components, versions)
+
+
+def enrich_research(report: dict) -> dict:
+    """Add broad research descriptors from stored bands. Does not read audio or rewrite PAHF."""
+    updated = copy.deepcopy(report)
+    _apply_research(updated)
+    stamp_components(updated)
+    return updated
+
+
+def _apply_research(updated: dict) -> None:
+    fold = updated.get("mono_fold")
+    if not isinstance(fold, dict):
+        return
+    rebuilt = mono_fold_report(
+        fold.get("bands") or [],
+        updated.get("bass_coherence") or [],
+        updated.get("hypothesis_bands") or [],
+        None,
+        updated.get("core_stability") if isinstance(updated.get("core_stability"), list) else None,
+    )
+    count = fold.get("mono_fold_slope_band_count")
+    if count is None:
+        count = rebuilt.get("mono_fold_fit_band_count")
+    if "mono_fold_fit_band_count" not in fold:
+        fold["mono_fold_fit_band_count"] = count
+    if "mono_fold_adjusted_r2" not in fold:
+        fold["mono_fold_adjusted_r2"] = adjusted_r2(fold.get("mono_fold_slope_r2"), count)
+    if "mono_hf_step_db" not in fold:
+        if "mono_hf_delta_db" in fold and "mono_presence_delta_db" in fold:
+            hf = fold.get("mono_hf_delta_db")
+            presence = fold.get("mono_presence_delta_db")
+            fold["mono_hf_step_db"] = None if hf is None or presence is None else float(hf) - float(presence)
+        else:
+            fold["mono_hf_step_db"] = rebuilt.get("mono_hf_step_db")
+    for key in (
+        "mono_fold_spearman_rho",
+        "mono_fold_downward_steps",
+        "mono_fold_upward_steps",
+        "mono_fold_flat_steps",
+        "mono_fold_possible_steps",
+        "mono_core_corr",
+        "mono_presence_corr",
+        "mono_hf_corr",
+    ):
+        if key not in fold:
+            fold[key] = rebuilt.get(key)
+    fold.setdefault("flat_step_tolerance_db", rebuilt.get("flat_step_tolerance_db"))
+    fold.setdefault("mono_fold_method_version", MONO_FOLD_METHOD_VERSION)
+    fold.setdefault("adjusted_r2_definition", _ADJUSTED)
+    fold.setdefault("spearman_definition", _SPEARMAN)
+    fold.setdefault("downward_step_definition", _STEPS)
+    fold.setdefault("hf_step_definition", _HF_STEP)
+
+
+def _research_pending(report: dict) -> bool:
+    fold = report.get("mono_fold")
+    if not isinstance(fold, dict):
+        return False
+    if "mono_fold_slope_r2" not in fold and "mono_fold_slope_band_count" not in fold and not fold.get("bands"):
+        return False
+    return any(key not in fold for key in _RESEARCH_KEYS)
 
 
 def _status_conflict(entry: dict | None, audio, config_hash: str) -> str | None:
