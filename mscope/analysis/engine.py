@@ -60,8 +60,9 @@ class StreamingAnalyzer:
         self.sample_rate = int(sample_rate)
         self.channels_in = int(channels_in)
         self.channel_mode = "stereo"
-        # Live playback restarts the integrated fold when a silence boundary
-        # opens the next track. A file stays one programme across its own gaps.
+        # Live playback restarts the integrated fold and the loudness meter
+        # when a silence boundary opens the next track. A file stays one
+        # programme across its own gaps.
         self.follow_track_boundary = bool(follow_track_boundary)
         self.energy = EnergyAccumulator(db_to_amplitude(config.silence_dbfs), config.clip_threshold)
         self.last_level_hop: dict = {}
@@ -140,11 +141,13 @@ class StreamingAnalyzer:
         self._window_hf_delta: list[float] = []
 
     def _reset_track_spectrum(self) -> None:
-        """Drop the integrated fold at a live track boundary. Loudness stays."""
+        """Drop the integrated fold and the live loudness meter at a track boundary."""
         self.welch.reset()
         if self.levels is not None:
             self.levels.reset()
         self._reset_window_stats()
+        if self.loudness is not None:
+            self.loudness.reset()
 
     def _observe_window_hop(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
         """Keep one level hop. Every 1 s after the first 3 s, score that window."""

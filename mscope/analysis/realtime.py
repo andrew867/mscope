@@ -428,10 +428,10 @@ def _snapshot(
         "gap_attack_slowdown": current.get("gap_attack_slowdown"),
         "attack_tau_effective": current.get("attack_tau_effective"),
     }
-    # The programme memory and the loudness measurement stay frozen across a
-    # pause. Once the same window that drives the meters is below the silence
-    # floor, the live line clears instead of holding the last score or the
-    # last loudness numbers.
+    # A short pause keeps the programme memory and the loudness session.
+    # Once the rolling window is below the silence floor, the live line
+    # clears. Two seconds of digital silence restarts live loudness with the
+    # next block, so the previous programme does not return.
     window_silent = (report.get("analysis") or {}).get("stereo_rms_dbfs") is None
     if window_silent:
         _clear_programme_readout(model)

@@ -405,6 +405,74 @@ def test_silent_meter_window_clears_the_loudness_line_without_resetting_it():
     assert "I=-inf" in plain_live(quiet)
 
 
+def test_live_silence_restarts_loudness_and_a_short_pause_keeps_it():
+    from mscope.analysis.engine import StreamingAnalyzer
+    from mscope.analysis.realtime import ROLLING_SECONDS, _History, _snapshot
+    from mscope.ui.live import render_text
+
+    rate = RATE
+    config = AnalysisConfig(fft_size=2048, lufs=True, true_peak=False, include_timeline=False, experimental_index=False)
+    display = config.with_updates(lufs=False)
+    hop = int(round(0.1 * rate))
+    silence_hop = np.zeros(hop)
+    first = _sine(2.0, -23.0)
+    second = _sine(3.2, -14.0)
+
+    live = StreamingAnalyzer(config, rate, measure_loudness_true_peak=False, follow_track_boundary=True)
+    live.process(first, first.copy())
+    assert live.loudness.measurement()["integrated_lufs"] == pytest.approx(-23.0, abs=0.2)
+    for _ in range(22):
+        live.process(silence_hop, silence_hop.copy())
+    cleared = live.loudness.measurement()
+    assert cleared["integrated_lufs"] is None
+    assert cleared["momentary_lufs"] is None
+    assert cleared["short_term_lufs"] is None
+    assert cleared["momentary_max_lufs"] is None
+    assert cleared["short_term_max_lufs"] is None
+    assert cleared["sample_peak_dbfs"] is None
+    history = _History(int(ROLLING_SECONDS * rate))
+    history.append(np.zeros(history.capacity), np.zeros(history.capacity))
+    capture = type("Capture", (), {"sample_rate": rate, "channels": 2, "kind": "test", "description": "fixture"})()
+    ring = type("Ring", (), {"stats": staticmethod(lambda: {"overruns": 0})})()
+    quiet = _snapshot(history, capture, live, display, int(0.4 * rate), ring, None, None)
+    assert quiet["stereo_rms_dbfs"] is None
+    assert quiet["loudness"]["integrated_lufs"] is None
+    assert quiet["loudness"]["momentary_lufs"] is None
+    assert "I -inf" in render_text(quiet, width=120)
+
+    live.process(second, second.copy())
+    restarted = live.loudness.measurement()
+    assert restarted["integrated_lufs"] == pytest.approx(-14.0, abs=0.3)
+    assert restarted["momentary_lufs"] == pytest.approx(-14.0, abs=0.3)
+    assert restarted["short_term_lufs"] == pytest.approx(-14.0, abs=0.3)
+    assert restarted["momentary_max_lufs"] == pytest.approx(-14.0, abs=0.3)
+    assert restarted["sample_peak_dbfs"] == pytest.approx(-14.0, abs=0.3)
+    history.append(second[-history.capacity :], second[-history.capacity :].copy())
+    playing = _snapshot(history, capture, live, display, int(0.4 * rate), ring, None, None)
+    assert playing["loudness"]["integrated_lufs"] == pytest.approx(-14.0, abs=0.3)
+    assert playing["loudness"]["momentary_lufs"] == pytest.approx(-14.0, abs=0.3)
+    text = render_text(playing, width=120)
+    assert f"I {playing['loudness']['integrated_lufs']:.1f} LUFS" in text
+    assert f"M {playing['loudness']['momentary_lufs']:.1f}" in text
+    assert "I -23" not in text
+
+    paused = StreamingAnalyzer(config, rate, measure_loudness_true_peak=False, follow_track_boundary=True)
+    paused.process(first, first.copy())
+    for _ in range(10):
+        paused.process(silence_hop, silence_hop.copy())
+    paused.process(second, second.copy())
+    kept = paused.loudness.measurement()["integrated_lufs"]
+    assert kept is not None
+    assert kept < -15.0
+
+    filed = StreamingAnalyzer(config, rate, measure_loudness_true_peak=False)
+    filed.process(first, first.copy())
+    gap = np.zeros(int(2.4 * rate))
+    filed.process(gap, gap.copy())
+    filed.process(second, second.copy())
+    assert filed.loudness.measurement()["integrated_lufs"] < -15.0
+
+
 def test_step_buffers_stay_bounded_and_the_numbers_still_match():
     meter = LoudnessMeter(RATE, measure_true_peak=False)
     tone = _sine(4.0, -23.0)
