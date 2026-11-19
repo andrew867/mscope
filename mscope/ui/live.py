@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import time
 
@@ -101,10 +102,10 @@ def render_dashboard(state: dict, *, width: int | None = None) -> RenderableType
     rows: list[RenderableType] = [header, body, bands, _LevelsLine(state)]
     if columns >= LF_LINE_MIN_WIDTH:
         rows.append(_LowFrequencyLine(state))
-        if state.get("mono_fold"):
-            rows.append(_FoldLine(state))
         if state.get("scbi_debug"):
             rows.append(_AttackDebugLine(state))
+    if state.get("mono_fold"):
+        rows.append(_FoldLine(state, wide=columns >= LF_LINE_MIN_WIDTH))
     if state.get("loudness"):
         rows.append(_LoudnessLine(state))
         if state.get("loudness_page"):
@@ -286,16 +287,20 @@ class _LoudnessDetail:
 class _FoldLine:
     """One compact mono fold-down row. The band table remains the measurement."""
 
-    def __init__(self, state: dict) -> None:
+    def __init__(self, state: dict, *, wide: bool) -> None:
         self.state = state
+        self.wide = wide
 
     def __rich_console__(self, console, options):
         block = self.state.get("mono_fold") or {}
-        text = (
-            f"FOLD HF-Core {_signed(block.get('mono_hf_minus_core_db'))} dB  "
-            f"SLOPE {_signed(block.get('mono_fold_slope_db_per_oct'))} dB/oct  "
-            f"R² {_r2(block.get('mono_fold_slope_r2'))}"
-        )
+        pahf = _pahf_text(block.get("pahf"))
+        hf = _signed(block.get("mono_hf_minus_core_db"))
+        slope = _signed(block.get("mono_fold_slope_db_per_oct"))
+        fit = _r2(block.get("mono_fold_slope_r2"))
+        if self.wide:
+            text = f"PAHF {pahf}  HF-Core {hf} dB  SLOPE {slope} dB/oct  R² {fit}"
+        else:
+            text = f"PAHF {pahf}  HF {hf}  {_narrow_slope(block.get('mono_fold_slope_db_per_oct'))}  R² {fit}"
         yield Text(text, no_wrap=True, overflow="ellipsis")
 
 
@@ -310,7 +315,34 @@ def _level(value, signed: bool = False) -> str:
 def _signed(value) -> str:
     if value is None:
         return "—"
-    return f"{float(value):+.2f}"
+    number = float(value)
+    if not math.isfinite(number):
+        return "—"
+    rounded = round(number, 2)
+    if rounded == 0:
+        rounded = 0.0
+    return f"{rounded:+.2f}"
+
+
+def _pahf_text(value) -> str:
+    if value is None:
+        return "—"
+    number = float(value)
+    if not math.isfinite(number):
+        return "—"
+    rounded = round(number, 2)
+    if rounded == 0:
+        rounded = 0.0
+    return f"{abs(rounded):.2f}"
+
+
+def _narrow_slope(value) -> str:
+    text = _signed(value)
+    if text == "—":
+        return "—"
+    if len(text) > 2 and text[1] == "0" and text[2] == ".":
+        text = text[0] + text[2:]
+    return f"{text}/oct"
 
 
 def _r2(value) -> str:

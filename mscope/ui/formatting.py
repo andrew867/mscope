@@ -167,11 +167,58 @@ def plain_report(report: dict) -> str:
         lines.append(f"loudness_status: {(loudness.get('standard_criterion') or {}).get('status')}")
     fold = report.get("mono_fold") or {}
     if fold:
+        lines.append(f"pahf: {num(fold.get('pahf'), 6)}")
         lines.append(f"mono_fold_slope_db_per_oct: {num(fold.get('mono_fold_slope_db_per_oct'), 4)}")
+        lines.append(f"mono_fold_slope_r2: {num(fold.get('mono_fold_slope_r2'), 4)}")
         lines.append(f"mono_hf_minus_core_db: {num(fold.get('mono_hf_minus_core_db'), 4)}")
         lines.append(f"side_gradient_pct_per_oct: {num(fold.get('side_gradient_pct_per_oct'), 4)}")
         lines.append(f"mono_retention_above_6k_pct: {num(fold.get('mono_retention_above_6k_pct'))}")
+        lines.extend(_fold_shape_lines(fold))
     return "\n".join(lines) + "\n"
+
+
+def _fold_shape_lines(fold: dict) -> list[str]:
+    """Human grouping for a finished report. The compact live line stays separate."""
+    return [
+        "Mono fold-down spectral shape",
+        f"  PAHF                  {_pahf_plain(fold.get('pahf'))}",
+        f"  HF-Core              {_db_plain(fold.get('mono_hf_minus_core_db'))} dB",
+        f"  Fold slope           {_db_plain(fold.get('mono_fold_slope_db_per_oct'))} dB/oct",
+        f"  Fold slope R²         {_fit_plain(fold.get('mono_fold_slope_r2'))}",
+        f"  HF retention          {_percent_plain(fold.get('mono_retention_above_6k_pct'))}",
+        f"  Side gradient         {_db_plain(fold.get('side_gradient_pct_per_oct'))} %/oct",
+        f"  Side gradient R²       {_fit_plain(fold.get('side_gradient_r2'))}",
+    ]
+
+
+def _pahf_plain(value) -> str:
+    if value is None:
+        return "null"
+    rounded = round(float(value), 2)
+    if rounded == 0:
+        rounded = 0.0
+    return f"{abs(rounded):.2f}"
+
+
+def _db_plain(value) -> str:
+    if value is None:
+        return "null"
+    rounded = round(float(value), 2)
+    if rounded == 0:
+        rounded = 0.0
+    return f"{rounded:+.2f}"
+
+
+def _fit_plain(value) -> str:
+    if value is None:
+        return "null"
+    return f"{float(value):.2f}"
+
+
+def _percent_plain(value) -> str:
+    if value is None:
+        return "null"
+    return f"{float(value):.1f} %"
 
 
 def _scbi_plain(value) -> str:

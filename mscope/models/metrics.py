@@ -85,6 +85,15 @@ DEFINITIONS = {
         "The Side gradient is fitted to Side percent on its own. "
         "These are descriptions of the measured shape. They are not a score."
     ),
+    "pahf": (
+        "Derived research descriptor, formula version 1: "
+        "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2. "
+        "The first term is high-frequency fold-down loss relative to the musical core. "
+        "R² is the fit of the 250 Hz to 20 kHz mono fold-down slope. "
+        "PAHF does not use the slope magnitude. It is not a 0 to 100 index, "
+        "not a quality score, and not evidence of a production technique. "
+        "The slope stays stored beside it. Version 1 is frozen."
+    ),
     "mono_retention_above_6k_pct": (
         "Existing 6000-20000 Hz mono retention: 100 * spectral E_M / (spectral E_M + spectral E_S). "
         "The denominator is spectral Mid plus Side energy, not loudness and not RMS."

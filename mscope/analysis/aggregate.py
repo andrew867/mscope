@@ -68,7 +68,51 @@ def distribution(values: list[float | None]) -> dict:
 
 
 def statistics(rows: list[dict]) -> dict:
-    return {key: distribution([row.get(key) for row in rows]) for key in STAT_KEYS}
+    result = {key: distribution([row.get(key) for row in rows]) for key in STAT_KEYS}
+    result["pahf"] = pahf_distribution([row.get("pahf") for row in rows])
+    return result
+
+
+def pahf_distribution(values: list[float | None]) -> dict:
+    """Folder distribution for PAHF. No categories and no quality threshold."""
+    clean = []
+    for value in values:
+        number = finite(value)
+        if number is None:
+            continue
+        clean.append(number)
+    if not clean:
+        empty = None
+        return {
+            "count": len(values),
+            "valid_count": 0,
+            "mean": empty,
+            "median": empty,
+            "stddev": empty,
+            "p10": empty,
+            "p25": empty,
+            "p50": empty,
+            "p75": empty,
+            "p90": empty,
+            "min": empty,
+            "max": empty,
+        }
+    array = np.asarray(clean, dtype=np.float64)
+    stddev = float(np.std(array, ddof=1)) if array.size > 1 else 0.0
+    return {
+        "count": len(values),
+        "valid_count": int(array.size),
+        "mean": float(np.mean(array)),
+        "median": float(np.median(array)),
+        "stddev": stddev,
+        "p10": float(np.percentile(array, 10)),
+        "p25": float(np.percentile(array, 25)),
+        "p50": float(np.percentile(array, 50)),
+        "p75": float(np.percentile(array, 75)),
+        "p90": float(np.percentile(array, 90)),
+        "min": float(np.min(array)),
+        "max": float(np.max(array)),
+    }
 
 
 def population(rows: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -194,6 +238,7 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
         "anti_phase_duration_seconds": phase.get("anti_phase_duration_seconds"),
         "anti_phase_duration_percent": phase.get("anti_phase_duration_percent"),
         "crest_factor_db": analysis.get("crest_factor_db"),
+        "sample_peak_dbfs": analysis.get("sample_peak_dbfs"),
         "integrated_lufs": lufs.get("integrated_lufs"),
         "loudness_integrated_lufs": (report.get("loudness") or {}).get("integrated_lufs"),
         "loudness_true_peak_dbtp": (report.get("loudness") or {}).get("true_peak_dbtp"),
@@ -207,7 +252,9 @@ def slim_report(report: dict, root: Path | None = None) -> dict:
         "mono_fold_slope_db_per_oct": (report.get("mono_fold") or {}).get("mono_fold_slope_db_per_oct"),
         "mono_fold_slope_r2": (report.get("mono_fold") or {}).get("mono_fold_slope_r2"),
         "mono_fold_slope_full_db_per_oct": (report.get("mono_fold") or {}).get("mono_fold_slope_full_db_per_oct"),
+        "mono_fold_slope_full_r2": (report.get("mono_fold") or {}).get("mono_fold_slope_full_r2"),
         "mono_fold_slope_core_hf_db_per_oct": (report.get("mono_fold") or {}).get("mono_fold_slope_core_hf_db_per_oct"),
+        "pahf": (report.get("mono_fold") or {}).get("pahf"),
         "mono_core_delta_db": (report.get("mono_fold") or {}).get("mono_core_delta_db"),
         "mono_presence_delta_db": (report.get("mono_fold") or {}).get("mono_presence_delta_db"),
         "mono_hf_delta_db": (report.get("mono_fold") or {}).get("mono_hf_delta_db"),

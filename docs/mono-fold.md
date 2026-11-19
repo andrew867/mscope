@@ -60,10 +60,59 @@ The primary slope does not include that region. The 20–80 Hz attenuation is al
 
 The denominator is spectral Mid plus Side energy. It is not loudness and it is not RMS amplitude. It is also not `MONO Δ`.
 
+## PAHF
+
+PAHF is a derived research descriptor, formula version 1:
+
+```text
+PAHF = max(0, -ΔHF-Core) × R²
+```
+
+`ΔHF-Core` is `mono_hf_minus_core_db`, the mono high-frequency attenuation minus the mono musical-core attenuation, in dB. `R²` is `mono_fold_slope_r2`, the coefficient of determination from the existing 250 Hz to 20 kHz mono fold-down regression.
+
+The loss term is the attenuation magnitude. A high-frequency region that holds up as well as the core, or better, contributes 0. `R²` is the confidence that the band-by-band loss follows a coherent frequency trend. A large raw high-frequency loss caused by one or two anomalous bands should not receive the same PAHF as a smooth, systematic frequency-dependent loss.
+
+PAHF does not use the slope magnitude. Two recordings can share a PAHF and still have different fold-down shapes, so `mono_fold_slope_db_per_oct` stays in the result.
+
+This is not a standardized metric. It is not a psychoacoustic quality score, a mono compatibility score, an AM compatibility score, a mastering quality score, a compliance metric, or a 0 to 100 index. It is not evidence of an intentional production technique.
+
+A large PAHF means both of these:
+
+1. the 6 to 20 kHz region loses substantially more energy in mono than the musical core, and
+2. the band-by-band fold-down loss follows a reasonably coherent frequency trend.
+
+A small PAHF may mean little high-frequency loss, irregular or non-monotonic loss, a poor regression fit, or some combination of those. The raw measurements stay because PAHF compresses them.
+
+`pahf` is null when `mono_hf_minus_core_db` is unavailable, when `mono_fold_slope_r2` is unavailable, or when fewer than three eligible bands were available. Missing data is not replaced with zero. A valid HF-Core of zero or above is `pahf = 0`. PAHF is never negative. An R² that sits a tiny amount outside 0..1 because of floating-point noise is clipped to that range for the product only. An R² that is genuinely outside 0..1 leaves `pahf` null and leaves the stored R² unchanged.
+
+Worked examples of the formula, not measurements of particular recordings:
+
+```text
+HF-Core  -2.88 dB
+Slope    -0.73 dB/oct
+R²        0.85
+PAHF     2.45
+```
+
+```text
+HF-Core  ~0.00 dB
+Slope    +0.02 dB/oct
+R²        0.04
+PAHF      0.00
+```
+
+The first is `2.88 × 0.85`. The stored value keeps full precision, so JSON may show `2.448` while a human line shows `2.45`. The second has no additional high-frequency attenuation, so the product is zero even though a slope and an R² exist.
+
+Version 1 is frozen research methodology. Do not retune the coefficients because another formula separates a music corpus more neatly. If later evidence justifies a different formula, keep version 1 under the name PAHF and add a separately named descriptor, with a written reason for the change.
+
+The result keeps the Side gradient beside PAHF. Mono fold slope asks whether mono attenuation becomes progressively stronger with frequency. Side gradient asks whether Side energy itself increases with frequency. PAHF uses only the mono fold-down regression.
+
 ## What is left out
 
 A band is eligible when its low edge is above 0 Hz, its attenuation is finite, its stereo energy is positive, and that energy is within 60 dB of the strongest band in the measurement. Fewer than three eligible bands returns a null slope. The same floor keeps a nearly silent band out of a region summary, so it cannot invent a large high-frequency loss. Missing bands are omitted. They are not replaced with zero. Serialized output uses null rather than NaN.
 
 No composite score is derived from this shape. The corpus has to show whether the shape is common, master-dependent, genre-related, era-related, accidental, or a recognizable pattern before any classification is justified.
 
-The live screen adds one line on a wide terminal, for example `FOLD HF-Core -1.8 dB  SLOPE -0.42 dB/oct  R² .86`. The band table remains the measurement. Narrow terminals keep the line off so the table stays readable.
+The live screen keeps one line. On a wide terminal it reads `PAHF 2.45  HF-Core -2.88 dB  SLOPE -0.73 dB/oct  R² .85`. A narrow terminal shortens that to `PAHF 2.45  HF -2.88  -.73/oct  R² .85` instead of wrapping the row. The band table remains the measurement. A finished text report groups the same values with HF retention and the Side gradient. Display rounding uses two decimal places and does not print `-0.00`. The stored numbers are not rounded to match the screen.
+
+Schema version stays `1.0`. `pahf` is an optional field on `mono_fold` and is not part of the configuration hash. Folder statistics include a PAHF distribution (`count`, `valid_count`, mean, median, standard deviation, p10, p25, p50, p75, p90, min, max) and no quality bins.

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mscope.analysis.engine import StreamingAnalyzer
-from mscope.dsp.fold import mono_fold_report
+from mscope.dsp.fold import PAHF_VERSION, mono_fold_report, pahf_value
 from mscope.models.config import AnalysisConfig
 from mscope.reports.json_writer import dumps
 from mscope.ui.live import render_text
@@ -180,6 +180,7 @@ def test_streaming_and_chunk_size_agree(tmp_path):
         "side_gradient_pct_per_oct",
         "side_gradient_r2",
         "mono_retention_above_6k_pct",
+        "pahf",
     ):
         assert pieces["mono_fold"][key] == pytest.approx(whole["mono_fold"][key], abs=1e-6)
         assert hostile["mono_fold"][key] == pytest.approx(whole["mono_fold"][key], abs=1e-6)
@@ -194,9 +195,136 @@ def test_streaming_and_chunk_size_agree(tmp_path):
         {"header": "fold", "elapsed": 1.0, "status": "FILE", "bands": [], "flags": [], "mono_fold": whole["mono_fold"]},
         width=120,
     )
-    assert "FOLD" in panel and "SLOPE" in panel and "R²" in panel
+    assert "PAHF" in panel and "HF-Core" in panel and "SLOPE" in panel and "R²" in panel
+    assert "FOLD" not in panel
     narrow = render_text(
         {"header": "fold", "elapsed": 1.0, "status": "FILE", "bands": [], "flags": [], "mono_fold": whole["mono_fold"]},
         width=80,
     )
-    assert "FOLD" not in narrow
+    assert "PAHF" in narrow and "R²" in narrow
+    assert "HF-Core" not in narrow and "dB/oct" not in narrow
+    assert whole["mono_fold"]["pahf"] == pytest.approx(
+        pahf_value(
+            whole["mono_fold"]["mono_hf_minus_core_db"],
+            whole["mono_fold"]["mono_fold_slope_r2"],
+            whole["mono_fold"]["mono_fold_slope_band_count"],
+        )
+    )
+    assert slim["pahf"] == whole["mono_fold"]["pahf"]
+    assert slim["side_gradient_pct_per_oct"] == whole["mono_fold"]["side_gradient_pct_per_oct"]
+
+
+def test_pahf_weights_coherent_high_frequency_loss_and_stays_null_when_the_fit_is_missing():
+    assert pahf_value(-3.0, 0.90, 5) == pytest.approx(2.70)
+    assert pahf_value(-3.0, 0.10, 5) == pytest.approx(0.30)
+    assert pahf_value(0.0, 0.90, 5) == 0.0
+    assert pahf_value(0.8, 0.95, 5) == 0.0
+    assert pahf_value(-2.88, 0.85, 5) == pytest.approx(2.448)
+    assert pahf_value(None, 0.90, 5) is None
+    assert pahf_value(-3.0, None, 5) is None
+    assert pahf_value(-3.0, 0.90, 2) is None
+    assert pahf_value(-1.0, 1.0 + 1e-12, 3) == pytest.approx(1.0)
+    assert pahf_value(-1.0, -1e-15, 3) == pytest.approx(0.0)
+    assert pahf_value(-1.0, 1.2, 3) is None
+    missing = mono_fold_report([])
+    assert missing["pahf"] is None
+    assert missing["pahf_version"] == PAHF_VERSION
+    assert missing["side_gradient_pct_per_oct"] is None
+    flat = _report([0.0] * 7, [10.0] * 7)
+    assert flat["pahf"] == pytest.approx(0.0)
+    assert flat["mono_fold_slope_db_per_oct"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_pahf_display_rounds_to_two_decimals_without_changing_the_stored_value():
+    from mscope.ui.formatting import plain_report
+
+    stored = pahf_value(-2.88, 0.85, 5)
+    assert stored == pytest.approx(2.448)
+    block = {
+        "pahf": stored,
+        "mono_hf_minus_core_db": -2.88,
+        "mono_fold_slope_db_per_oct": -0.73,
+        "mono_fold_slope_r2": 0.85,
+        "mono_retention_above_6k_pct": 48.1,
+        "side_gradient_pct_per_oct": 1.25,
+        "side_gradient_r2": 0.62,
+    }
+    state = {"header": "fold", "elapsed": 1.0, "status": "FILE", "bands": [], "flags": [], "mono_fold": block}
+    wide = render_text(state, width=120)
+    narrow = render_text(state, width=80)
+    assert "PAHF 2.45" in wide
+    assert "HF-Core -2.88 dB" in wide
+    assert "SLOPE -0.73 dB/oct" in wide
+    assert "R² .85" in wide
+    assert "PAHF 2.45  HF -2.88  -.73/oct  R² .85" in narrow
+    near = {
+        **block,
+        "pahf": pahf_value(-0.001, 0.2, 5),
+        "mono_hf_minus_core_db": -0.001,
+        "mono_fold_slope_db_per_oct": -0.001,
+    }
+    quiet = render_text({**state, "mono_fold": near}, width=120)
+    assert "PAHF -0.00" not in quiet
+    assert "HF-Core -0.00" not in quiet
+    assert "PAHF 0.00" in quiet
+    assert "HF-Core +0.00 dB" in quiet
+    encoded = dumps({"mono_fold": block})
+    assert '"pahf": 2.448' in encoded
+    text = plain_report(
+        {
+            "metadata": {},
+            "source": {},
+            "analysis": {},
+            "warnings": [],
+            "mono_fold": block,
+        }
+    )
+    assert "Mono fold-down spectral shape" in text
+    assert "PAHF                  2.45" in text
+    assert "HF-Core              -2.88 dB" in text
+    assert "Side gradient         +1.25 %/oct" in text
+    assert "pahf: 2.448" in text
+
+
+def test_pahf_folder_distribution_has_no_quality_bins():
+    from mscope.analysis.aggregate import pahf_distribution, statistics
+
+    stats = pahf_distribution([2.7, None, 0.3, 0.0, 1.2])
+    assert stats["count"] == 5
+    assert stats["valid_count"] == 4
+    assert stats["min"] == 0.0
+    assert stats["max"] == 2.7
+    assert stats["p50"] == pytest.approx(0.75)
+    assert "bad" not in stats
+    combined = statistics([{"pahf": 2.7, "mid_percent": 50.0}, {"pahf": None, "mid_percent": 40.0}])
+    assert combined["pahf"]["valid_count"] == 1
+    assert combined["pahf"]["mean"] == pytest.approx(2.7)
+    assert set(combined["pahf"]) == {
+        "count",
+        "valid_count",
+        "mean",
+        "median",
+        "stddev",
+        "p10",
+        "p25",
+        "p50",
+        "p75",
+        "p90",
+        "min",
+        "max",
+    }
+
+
+def test_pahf_name_is_expanded_once():
+    needle = "Pillow-" + "Attenuated High Frequency"
+    root = __import__("pathlib").Path(__file__).resolve().parents[1]
+    hits = []
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix not in {".py", ".md"}:
+            continue
+        if any(part in {".venv", ".git", "__pycache__"} for part in path.parts):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if needle in text:
+            hits.append(path.relative_to(root).as_posix())
+    assert hits == ["mscope/dsp/fold.py"]

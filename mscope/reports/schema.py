@@ -163,7 +163,10 @@ REPORT_SCHEMA = {
             "type": ["object", "null"],
             "description": (
                 "Descriptive frequency-dependent mono fold-down attenuation, built from the existing "
-                "per-band measurements. Optional. Not a score and not part of the configuration hash."
+                "per-band measurements. pahf is the version-1 derived descriptor "
+                "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2. "
+                "Optional. Not a 0 to 100 index and not part of the configuration hash. "
+                "Schema version stays 1.0."
             ),
         },
         "metadata": {

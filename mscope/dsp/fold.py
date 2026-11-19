@@ -40,6 +40,12 @@ from mscope.dsp.numbers import finite, ratio_db
 
 MIN_REGRESSION_BANDS = 3
 ENERGY_FLOOR_DB = 60.0
+# PAHF: Pillow-Attenuated High Frequency.
+# Confidence-weighted coherent high-frequency attenuation during mono fold-down.
+# Formula version 1 is frozen: max(0, -mono_hf_minus_core_db) * R².
+# A later formula needs a new name. Do not retune this one against a corpus.
+PAHF_VERSION = "1"
+_R2_NOISE = 1e-9
 CORE_LOW_HZ = 250.0
 PRESENCE_LOW_HZ = 2000.0
 PRESENCE_HIGH_HZ = 6000.0
@@ -92,6 +98,7 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
     low = _low_frequency(bass or [], prepared)
     retention_hf = _hypothesis_retention(hypothesis or [])
     retention_core = _spectral_retention(prepared, CORE_LOW_HZ, CORE_HIGH_HZ)
+    hf_minus_core = None if hf is None or core is None else hf - core
     return {
         "definition": "frequency-dependent mono fold-down attenuation",
         "slope_definition": _SLOPE,
@@ -121,7 +128,10 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
         "mono_core_delta_db": core,
         "mono_presence_delta_db": presence,
         "mono_hf_delta_db": hf,
-        "mono_hf_minus_core_db": None if hf is None or core is None else hf - core,
+        "mono_hf_minus_core_db": hf_minus_core,
+        "pahf": pahf_value(hf_minus_core, core_hf["r2"], core_hf["count"]),
+        "pahf_version": PAHF_VERSION,
+        "pahf_definition": "max(0, -mono_hf_minus_core_db) * mono_fold_slope_r2",
         "side_gradient_pct_per_oct": side["slope"],
         "side_gradient_intercept_pct": side["intercept"],
         "side_gradient_r2": side["r2"],
@@ -130,6 +140,33 @@ def mono_fold_report(detail: list[dict] | None, bass: list[dict] | None = None, 
         "mono_retention_core_pct": retention_core,
         **low,
     }
+
+
+def pahf_value(hf_minus_core_db: float | None, r2: float | None, band_count: int | None) -> float | None:
+    """Version 1 derived descriptor. None stays None. A non-negative HF-Core is 0."""
+    if hf_minus_core_db is None or r2 is None or band_count is None:
+        return None
+    if int(band_count) < MIN_REGRESSION_BANDS:
+        return None
+    if not math.isfinite(hf_minus_core_db):
+        return None
+    weight = _regression_weight(r2)
+    if weight is None:
+        return None
+    return max(0.0, -float(hf_minus_core_db)) * weight
+
+
+def _regression_weight(r2: float) -> float | None:
+    """Use R² as a confidence weight. Only float dust outside 0..1 is clipped."""
+    if not math.isfinite(r2):
+        return None
+    if -_R2_NOISE <= r2 < 0.0:
+        return 0.0
+    if 1.0 < r2 <= 1.0 + _R2_NOISE:
+        return 1.0
+    if 0.0 <= r2 <= 1.0:
+        return float(r2)
+    return None
 
 
 def _row(item: dict) -> dict | None:

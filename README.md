@@ -107,7 +107,7 @@ mono energy delta = 10 log10(E_M / stereo energy) = 10 log10(Mid% / 100)
 
 Mono energy delta is the gap between the stereo energy and the Mid component. It is not the electrical gain of a raw `L+R` sum. `100%` Mid is `0 dB`, `90%` is about `-0.46 dB`, `80%` is about `-0.97 dB`, and `50%` is about `-3.01 dB`. A silent measurement is JSON `null` and the live screen shows `-inf`. The same thing happens to a level below `-150 dB`: filter leakage can come out as `-544 dB` or `-2334 dB`, and that is not a level. An undefined ratio, such as correlation with one channel at zero, stays null and the screen shows `—`.
 
-The same per-band mono delta is also described as a shape. `mono_fold_slope_db_per_oct` is a least-squares line from 250 Hz upward, and `mono_hf_minus_core_db` compares the high-frequency bands with the musical core by summing energy rather than averaging decibels. Low-frequency Side energy stays in its own fields. See `docs/mono-fold.md`. This is a measurement of the shape. It is not a score, and it does not by itself identify a production technique.
+The same per-band mono delta is also described as a shape. `mono_fold_slope_db_per_oct` is a least-squares line from 250 Hz upward, and `mono_hf_minus_core_db` compares the high-frequency bands with the musical core by summing energy rather than averaging decibels. PAHF, formula version 1, is `max(0, -ΔHF-Core) × R²` from that fit. It weights coherent high-frequency fold-down loss by the regression fit and leaves the slope, the raw deltas, and the Side gradient in place. See `docs/mono-fold.md`. This is a measurement of the shape. It is not a score, and it does not by itself identify a production technique.
 
 `stereo_peak_dbfs` is the same number as the existing `sample_peak_dbfs`.
 
