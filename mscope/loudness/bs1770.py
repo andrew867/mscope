@@ -342,7 +342,13 @@ class LoudnessMeter:
         self._short_z: list[float] = []
         self._momentary: list[float | None] = []
         self._short: list[float | None] = []
+        self._short_max: float | None = None
+        self._short_min: float | None = None
+        self._short_min_gated: float | None = None
         self._psr: list[float] = []
+        self._psr_min: float | None = None
+        self._display_cache: dict | None = None
+        self._display_at = 0
         self._momentary_bins: dict[int, int] = {}
         self._short_bins: dict[int, int] = {}
         self._history: deque[float | None] = deque(maxlen=32)
@@ -448,6 +454,55 @@ class LoudnessMeter:
             "note": "Loudness is not Mid/Side energy and it is not mono-fold retention.",
         }
 
+    def display_measurement(self) -> dict:
+        """Live numbers. The full-history fields refresh about once a second.
+
+        Momentary, short-term, peaks, and elapsed time refresh on every call.
+        ``measurement()`` still rescans the whole session for a finished report.
+        """
+        samples = self._samples
+        if self._display_cache is None or samples - self._display_at >= self.sample_rate:
+            self._display_cache = self.measurement()
+            self._display_at = samples
+            return dict(self._display_cache)
+        current = dict(self._display_cache)
+        current["elapsed_seconds"] = 0.0 if self.sample_rate <= 0 else samples / self.sample_rate
+        current["momentary_lufs"] = _last(self._momentary)
+        current["short_term_lufs"] = _last(self._short)
+        current["short_term_max_lufs"] = self._short_max
+        current["short_term_min_lufs"] = self._short_min
+        current["short_term_min_above_gate_lufs"] = self._short_min_gated
+        current["rolling_10s_lufs"] = _rolling(self._block_z, 100)
+        current["rolling_30s_lufs"] = _rolling(self._block_z, 300)
+        current["psr_db"] = self._psr_min
+        current["history_momentary_lufs"] = [value for value in self._history]
+        sample_peak = max(self._sample_peak) if self._sample_peak else 0.0
+        true_peak = max((peak.peak for peak in self._peaks), default=0.0) if self.measure_true_peak else 0.0
+        sample_db = amplitude_dbfs(sample_peak)
+        true_db = amplitude_dbfs(true_peak) if self.measure_true_peak else None
+        integrated = current.get("integrated_lufs")
+        current["sample_peak_dbfs"] = sample_db
+        current["true_peak_dbtp"] = true_db
+        current["sample_peak_headroom_db"] = None if sample_db is None else -sample_db
+        current["true_peak_headroom_db"] = None if true_db is None else -true_db
+        current["inter_sample_overshoot_db"] = None if true_db is None or sample_db is None else true_db - sample_db
+        current["plr_db"] = None if true_db is None or integrated is None else true_db - integrated
+        current["loudness_crest_db"] = _subtract(
+            self._fine_momentary_max if self._fine_momentary_max is not None else _extreme(self._momentary, max),
+            integrated,
+        )
+        if self.measure_true_peak:
+            current["true_peak_over_0_count"] = self._excursions[0]
+            current["true_peak_over_minus1_count"] = self._excursions[1]
+            current["true_peak_over_minus2_count"] = self._excursions[2]
+            current["sample_peak_per_channel_dbfs"] = [
+                {"channel": name, "dbfs": amplitude_dbfs(peak)} for name, peak in zip(self.channel_names, self._sample_peak)
+            ]
+            current["true_peak_per_channel_dbtp"] = [
+                {"channel": name, "dbtp": amplitude_dbfs(peak.peak)} for name, peak in zip(self.channel_names, self._peaks)
+            ]
+        return current
+
     def measurement(self) -> dict:
         integrated, ungated, absolute_gate, relative_gate = _integrated(self._block_z)
         momentary = _last(self._momentary)
@@ -486,9 +541,9 @@ class LoudnessMeter:
             "momentary_min_above_gate_lufs": self._fine_momentary_min_gated
             if self._fine_momentary_min_gated is not None
             else _extreme(self._momentary, min, floor=ABSOLUTE_GATE_LUFS),
-            "short_term_max_lufs": _extreme(self._short, max),
-            "short_term_min_lufs": _extreme(self._short, min),
-            "short_term_min_above_gate_lufs": _extreme(self._short, min, floor=ABSOLUTE_GATE_LUFS),
+            "short_term_max_lufs": self._short_max,
+            "short_term_min_lufs": self._short_min,
+            "short_term_min_above_gate_lufs": self._short_min_gated,
             "lra_lu": _lra(self._short_z),
             "lra_stable": self._samples / self.sample_rate + 1e-9 >= LRA_STABLE_SECONDS,
             "rolling_10s_lufs": _rolling(self._block_z, 100),
@@ -510,7 +565,7 @@ class LoudnessMeter:
             "true_peak_over_minus1_count": excursions[1],
             "true_peak_over_minus2_count": excursions[2],
             "plr_db": None if true_db is None or integrated is None else true_db - integrated,
-            "psr_db": None if not self._psr else float(min(self._psr)),
+            "psr_db": self._psr_min,
             "psr_definition": (
                 "Minimum, over each 3 s short-term window, of that window's true peak in dBTP "
                 "minus that window's short-term loudness in LUFS. A smaller number is less headroom. "
@@ -616,12 +671,19 @@ class LoudnessMeter:
             self._short_z.append(short_z)
             value = lkfs_from_mean_square(short_z)
             self._short.append(value)
+            _remember_short(self, value)
             _bin(self._short_bins, value)
             if value is not None and self.measure_true_peak:
                 window_peak = max(self._step_tp[-SHORT_TERM_STEPS:])
                 window_db = amplitude_dbfs(window_peak)
                 if window_db is not None:
-                    self._psr.append(window_db - value)
+                    psr = window_db - value
+                    self._psr.append(psr)
+                    if self._psr_min is None or psr < self._psr_min:
+                        self._psr_min = psr
+        if len(self._step_z) > SHORT_TERM_STEPS:
+            del self._step_z[:-SHORT_TERM_STEPS]
+            del self._step_tp[:-SHORT_TERM_STEPS]
 
 
 def _layout_note(layout: str, assumed: bool) -> str | None:
@@ -630,6 +692,17 @@ def _layout_note(layout: str, assumed: bool) -> str | None:
     if assumed:
         return "This channel count is not 1, 2, or 6. Every channel is weighted 1.0, so an LFE in the file is included."
     return None
+
+
+def _remember_short(meter: LoudnessMeter, value: float | None) -> None:
+    if value is None:
+        return
+    if meter._short_max is None or value > meter._short_max:
+        meter._short_max = value
+    if meter._short_min is None or value < meter._short_min:
+        meter._short_min = value
+    if value > ABSOLUTE_GATE_LUFS and (meter._short_min_gated is None or value < meter._short_min_gated):
+        meter._short_min_gated = value
 
 
 def _last(values: list[float | None]) -> float | None:

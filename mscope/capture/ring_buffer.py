@@ -73,6 +73,27 @@ class RingBuffer:
             self._size += count
             self._event.set()
 
+    def drop_excess(self, keep: int) -> int:
+        """Drop the oldest samples until at most ``keep`` remain.
+
+        One overrun is counted for the discard, not one per sample. A live
+        meter uses this so a slow screen cannot sit on several seconds of
+        audio that already happened.
+        """
+        keep = max(0, int(keep))
+        with self._lock:
+            extra = self._size - keep
+            if extra <= 0:
+                return 0
+            self._read = (self._read + extra) % self.capacity
+            self._size = keep
+            self.overruns += 1
+            if self._size == 0:
+                self._event.clear()
+            else:
+                self._event.set()
+            return extra
+
     def stats(self) -> dict[str, int]:
         with self._lock:
             return {"overruns": self.overruns, "status_count": self.status_count, "size": self._size}

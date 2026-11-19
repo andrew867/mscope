@@ -130,6 +130,15 @@ def test_ring_buffer_order_and_overrun():
     kept = filled.read(8, timeout=0)
     assert kept[:, 0].tolist() == [3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
 
+    late = RingBuffer(32, 1)
+    late.write(np.arange(20, dtype=np.float32))
+    assert late.drop_excess(5) == 15
+    assert late.overruns == 1
+    assert late.drop_excess(5) == 0
+    assert late.overruns == 1
+    newest = late.read(5, timeout=0)
+    assert newest[:, 0].tolist() == [15.0, 16.0, 17.0, 18.0, 19.0]
+
 
 def test_config_hash_is_stable_and_sensitive():
     first = AnalysisConfig()

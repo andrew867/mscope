@@ -403,3 +403,76 @@ def test_silent_meter_window_clears_the_loudness_line_without_resetting_it():
     assert "TP -inf" in text
     assert "WITHIN" not in text
     assert "I=-inf" in plain_live(quiet)
+
+
+def test_step_buffers_stay_bounded_and_the_numbers_still_match():
+    meter = LoudnessMeter(RATE, measure_true_peak=False)
+    tone = _sine(4.0, -23.0)
+    meter.push(tone, tone.copy())
+    full = meter.measurement()
+    shorts = [value for value in meter._short if value is not None]
+    assert len(meter._step_z) <= 30
+    assert len(meter._step_tp) <= 30
+    assert shorts
+    assert full["integrated_lufs"] is not None
+    assert full["short_term_lufs"] == shorts[-1]
+    assert full["short_term_max_lufs"] == max(shorts)
+    assert full["short_term_min_lufs"] == min(shorts)
+
+
+def test_display_measurement_keeps_fast_fields_fresh_inside_the_cache():
+    meter = LoudnessMeter(RATE, measure_true_peak=False)
+    tone = _sine(2.0, -23.0)
+    meter.push(tone, tone.copy())
+    first = meter.display_measurement()
+    assert first["integrated_lufs"] is not None
+    louder = _sine(0.4, -20.0)
+    meter.push(louder, louder.copy())
+    cached = meter.display_measurement()
+    assert cached["integrated_lufs"] == first["integrated_lufs"]
+    assert cached["elapsed_seconds"] == pytest.approx(2.4, abs=0.01)
+    assert cached["momentary_lufs"] != first["momentary_lufs"]
+    rest = _sine(1.0, -20.0)
+    meter.push(rest, rest.copy())
+    refreshed = meter.display_measurement()
+    assert refreshed["integrated_lufs"] == meter.measurement()["integrated_lufs"]
+    assert refreshed["elapsed_seconds"] == pytest.approx(3.4, abs=0.01)
+
+
+def test_live_elapsed_can_follow_the_session_clock():
+    from types import SimpleNamespace
+
+    from mscope.analysis.engine import StreamingAnalyzer
+    from mscope.analysis.realtime import LATENCY_SECONDS, _note_backlog, _refresh_display, _snapshot
+
+    assert _refresh_display(100.0, 0.0)
+    assert not _refresh_display(100.1, 100.0)
+    assert _refresh_display(100.25, 100.0)
+    drop, since = _note_backlog(queued=1000, keep=100, now=10.0, since=None)
+    assert not drop
+    assert since == 10.0
+    drop, since = _note_backlog(queued=1000, keep=100, now=10.0 + LATENCY_SECONDS - 0.01, since=since)
+    assert not drop
+    drop, since = _note_backlog(queued=1000, keep=100, now=10.0 + LATENCY_SECONDS, since=10.0)
+    assert drop
+    assert since is None
+    drop, since = _note_backlog(queued=50, keep=100, now=12.0, since=10.0)
+    assert not drop
+    assert since is None
+
+    rate = RATE
+    config = AnalysisConfig(fft_size=2048, lufs=False, true_peak=False, include_timeline=False, experimental_index=False)
+    analyzer = StreamingAnalyzer(config, rate, 2)
+    count = int(round(0.5 * rate))
+    tone = 0.1 * np.sin(2.0 * np.pi * 440.0 * np.arange(count) / rate)
+    analyzer.process(tone, tone.copy())
+    from mscope.analysis.realtime import _History
+
+    history = _History(count)
+    history.append(tone, tone.copy())
+    capture = SimpleNamespace(sample_rate=rate, channels=2, kind="test", description="fixture")
+    ring = SimpleNamespace(stats=lambda: {"overruns": 0})
+    shown = _snapshot(history, capture, analyzer, config, count, ring, None, None, elapsed=12.5)
+    assert shown["elapsed"] == pytest.approx(12.5)
+    analyzed = _snapshot(history, capture, analyzer, config, count, ring, None, None)
+    assert analyzed["elapsed"] == pytest.approx(analyzer.elapsed_seconds)

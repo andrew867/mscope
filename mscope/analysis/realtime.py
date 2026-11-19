@@ -36,6 +36,12 @@ from mscope.ui.live import display_from_report, render_dashboard
 DSP_HOP_SECONDS = 0.1
 ROLLING_SECONDS = 3.0
 INSTANT_SECONDS = 0.4
+# The rolling spectrum is the expensive part of a live frame. Refreshing it
+# on every 0.1 s hop re-analyzes about 3 s of audio ten times a second and
+# the capture ring falls behind. A few frames a second is enough for the meters.
+SNAPSHOT_SECONDS = 0.25
+# Audio older than this is discarded instead of being played back late.
+LATENCY_SECONDS = 0.5
 
 
 def run_realtime(
@@ -187,13 +193,21 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
     instant = max(1, int(round(INSTANT_SECONDS * capture.sample_rate)))
     limit = None if duration is None else int(round(duration * capture.sample_rate))
     meter = None if live_log is None else IntervalMeter(analyzer.config, capture.sample_rate, log_interval)
+    started = time.monotonic()
+    last_snapshot = 0.0
+    backlog_since: float | None = None
+    keep = max(hop * 2, int(round(LATENCY_SECONDS * capture.sample_rate)))
     try:
         while not stop.is_set():
             if limit is not None and analyzer.analyzed_samples >= limit:
                 stop.set()
                 break
+            drop, backlog_since = _note_backlog(ring.stats()["size"], keep, time.monotonic(), backlog_since)
+            if drop:
+                ring.drop_excess(keep)
             block = ring.read(hop, timeout=0.2)
             if block is None:
+                _touch_clock(state, lock, ring, time.monotonic() - started)
                 continue
             left, right, mode = as_stereo(np.asarray(block, dtype=np.float64))
             if limit is not None:
@@ -219,22 +233,29 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
             analyzer.process(left, right)
             rolling_levels.add(analyzer.last_level_hop)
             history.append(left, right)
-            snapshot = _snapshot(
-                history,
-                capture,
-                analyzer,
-                display_config,
-                instant,
-                ring,
-                live_log,
-                rolling_levels,
-                loudness_page,
-            )
-            with lock:
-                snapshot["scbi_reset_until"] = state.get("scbi_reset_until")
-                snapshot["scbi_debug"] = bool(state.get("scbi_debug"))
-                snapshot["fold_detail"] = bool(state.get("fold_detail"))
-                state["snapshot"] = snapshot
+            now = time.monotonic()
+            elapsed = now - started
+            if _refresh_display(now, last_snapshot):
+                snapshot = _snapshot(
+                    history,
+                    capture,
+                    analyzer,
+                    display_config,
+                    instant,
+                    ring,
+                    live_log,
+                    rolling_levels,
+                    loudness_page,
+                    elapsed=elapsed,
+                )
+                last_snapshot = time.monotonic()
+                with lock:
+                    snapshot["scbi_reset_until"] = state.get("scbi_reset_until")
+                    snapshot["scbi_debug"] = bool(state.get("scbi_debug"))
+                    snapshot["fold_detail"] = bool(state.get("fold_detail"))
+                    state["snapshot"] = snapshot
+            else:
+                _touch_clock(state, lock, ring, elapsed)
             if meter is not None and live_log is not None:
                 for interval in meter.push(left, right):
                     _offer_interval(live_log, interval, analyzer, ring)
@@ -251,6 +272,37 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
             last = meter.flush()
             if last is not None:
                 _offer_interval(live_log, last, analyzer, ring)
+
+
+def _note_backlog(queued: int, keep: int, now: float, since: float | None) -> tuple[bool, float | None]:
+    """Drop only after extra audio has already been waiting.
+
+    A capture thread can fill the ring in one burst before the worker starts.
+    Discarding that burst on sight would throw away audio that is not late,
+    and a finite capture would never reach its duration.
+    """
+    if queued <= keep:
+        return False, None
+    if since is None:
+        return False, now
+    if now - since >= LATENCY_SECONDS:
+        return True, None
+    return False, since
+
+
+def _refresh_display(now: float, last_snapshot: float) -> bool:
+    """True when the rolling spectrum should be rebuilt. The clock does not wait for this."""
+    return last_snapshot <= 0.0 or now - last_snapshot >= SNAPSHOT_SECONDS
+
+
+def _touch_clock(state: dict, lock: threading.Lock, ring: RingBuffer, elapsed: float) -> None:
+    """Keep the session clock and the overrun count moving without rebuilding the meters."""
+    with lock:
+        snapshot = state.get("snapshot")
+        if not isinstance(snapshot, dict):
+            return
+        snapshot["elapsed"] = elapsed
+        snapshot["overruns"] = ring.stats()["overruns"]
 
 
 def _live_scbi(analyzer, interval: dict):
@@ -309,6 +361,8 @@ def _snapshot(
     live_log: LiveLog | None = None,
     rolling_levels: RollingLevelWindow | None = None,
     loudness_page: bool = False,
+    *,
+    elapsed: float | None = None,
 ) -> dict:
     left, right = history.last(history.count)
     header = capture.description
@@ -321,7 +375,8 @@ def _snapshot(
     view.channel_mode = analyzer.channel_mode
     view.process(left, right)
     report = view.build_report({"kind": capture.kind, "decoder": "capture", "path": None, "sha256": None})
-    model = display_from_report(report, header=header, elapsed=analyzer.elapsed_seconds, status="LIVE")
+    shown = analyzer.elapsed_seconds if elapsed is None else float(elapsed)
+    model = display_from_report(report, header=header, elapsed=shown, status="LIVE")
     if rolling_levels is not None:
         silence = db_to_amplitude(display_config.silence_dbfs)
         overlay = rolling_levels.report(
@@ -394,7 +449,7 @@ def _snapshot(
         model["telemetry_errors"] = errors
     model["mono_fold_programme"] = analyzer.programme_mono_fold()
     if analyzer.loudness is not None:
-        model["loudness"] = interpret(analyzer.loudness.measurement(), analyzer.loudness_setup, context="live")
+        model["loudness"] = interpret(analyzer.loudness.display_measurement(), analyzer.loudness_setup, context="live")
         if window_silent:
             _blank_loudness_readout(model["loudness"])
     model["loudness_page"] = bool(loudness_page)
