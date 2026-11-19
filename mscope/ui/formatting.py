@@ -204,9 +204,9 @@ def plain_live(state: dict) -> str:
     block = state.get("loudness") or {}
     if block:
         loudness = (
-            f"M={num(block.get('momentary_lufs'), 1)} "
-            f"S={num(block.get('short_term_lufs'), 1)} "
-            f"I={num(block.get('integrated_lufs'), 1)} "
+            f"M={dbfs(block.get('momentary_lufs'), 1)} "
+            f"S={dbfs(block.get('short_term_lufs'), 1)} "
+            f"I={dbfs(block.get('integrated_lufs'), 1)} "
         )
     return (
         f"t={num(state.get('elapsed'), 1)} "

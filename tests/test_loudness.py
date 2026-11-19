@@ -341,3 +341,65 @@ def test_summary_keeps_the_existing_dynamics_keys():
         "short_term_window_seconds",
     ):
         assert key in summary
+
+
+def test_silent_meter_window_clears_the_loudness_line_without_resetting_it():
+    from types import SimpleNamespace
+
+    from mscope.analysis.engine import StreamingAnalyzer
+    from mscope.analysis.realtime import ROLLING_SECONDS, _History, _snapshot
+    from mscope.ui.formatting import plain_live
+    from mscope.ui.live import render_text
+
+    rate = RATE
+    config = AnalysisConfig(fft_size=2048, lufs=True, true_peak=False, include_timeline=False, experimental_index=False)
+    display = config.with_updates(lufs=False)
+    analyzer = StreamingAnalyzer(config, rate, 2, measure_loudness_true_peak=False)
+    count = int(round(1.5 * rate))
+    tone = 0.1 * np.sin(2.0 * np.pi * 997.0 * np.arange(count) / rate)
+    analyzer.process(tone, tone.copy())
+    assert analyzer.loudness.measurement()["integrated_lufs"] is not None
+
+    history = _History(int(ROLLING_SECONDS * rate))
+    history.append(tone, tone.copy())
+    capture = SimpleNamespace(sample_rate=rate, channels=2, kind="test", description="fixture")
+    ring = SimpleNamespace(stats=lambda: {"overruns": 0})
+    instant = int(0.4 * rate)
+
+    def snap():
+        return _snapshot(history, capture, analyzer, display, instant, ring, None, None)
+
+    playing = snap()
+    assert playing["loudness"]["integrated_lufs"] is not None
+    assert playing["loudness"]["momentary_lufs"] is not None
+
+    pause = np.zeros(rate)
+    analyzer.process(pause, pause.copy())
+    history.append(pause, pause.copy())
+    during = snap()
+    assert during["stereo_rms_dbfs"] is not None
+    assert during["loudness"]["integrated_lufs"] is not None
+
+    silence = np.zeros(history.capacity)
+    analyzer.process(silence, silence.copy())
+    history.append(silence, silence.copy())
+    stored = analyzer.loudness.measurement()["integrated_lufs"]
+    assert stored is not None
+    quiet = snap()
+    assert quiet["stereo_rms_dbfs"] is None
+    assert quiet["loudness"]["integrated_lufs"] is None
+    assert quiet["loudness"]["momentary_lufs"] is None
+    assert quiet["loudness"]["short_term_lufs"] is None
+    assert quiet["loudness"]["true_peak_dbtp"] is None
+    assert quiet["loudness"]["sample_peak_dbfs"] is None
+    assert quiet["loudness"]["lra_lu"] is None
+    assert quiet["loudness"]["target_delta_lu"] is None
+    assert quiet["loudness"]["momentary_max_lufs"] is None
+    assert analyzer.loudness.measurement()["integrated_lufs"] == stored
+    text = render_text({**quiet, "loudness_page": True}, width=120)
+    assert "M -inf" in text
+    assert "S -inf" in text
+    assert "I -inf" in text
+    assert "TP -inf" in text
+    assert "WITHIN" not in text
+    assert "I=-inf" in plain_live(quiet)

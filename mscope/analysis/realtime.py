@@ -360,10 +360,12 @@ def _snapshot(
         "gap_attack_slowdown": current.get("gap_attack_slowdown"),
         "attack_tau_effective": current.get("attack_tau_effective"),
     }
-    # The programme memory stays frozen across a pause. Once the same window
-    # that drives the meters is below the silence floor, the live line clears
-    # with them instead of holding the last score, occupancy, pulse, NOW, and gap.
-    if (report.get("analysis") or {}).get("stereo_rms_dbfs") is None:
+    # The programme memory and the loudness measurement stay frozen across a
+    # pause. Once the same window that drives the meters is below the silence
+    # floor, the live line clears instead of holding the last score or the
+    # last loudness numbers.
+    window_silent = (report.get("analysis") or {}).get("stereo_rms_dbfs") is None
+    if window_silent:
         _clear_programme_readout(model)
     model["scbi_reset_until"] = None
     recent_l, recent_r = history.last(min(instant, history.count))
@@ -380,6 +382,8 @@ def _snapshot(
         model["telemetry_errors"] = errors
     if analyzer.loudness is not None:
         model["loudness"] = interpret(analyzer.loudness.measurement(), analyzer.loudness_setup, context="live")
+        if window_silent:
+            _blank_loudness_readout(model["loudness"])
     model["loudness_page"] = bool(loudness_page)
     return model
 
@@ -393,6 +397,54 @@ def _clear_programme_readout(model: dict) -> None:
     model["scbi_programme"] = None
     model["scbi_attack"] = None
     model["scbi_fast"] = None
+
+
+def _blank_loudness_readout(block: dict) -> None:
+    """Blank the live loudness numbers. This does not reset the session meter."""
+    for key in (
+        "momentary_lufs",
+        "short_term_lufs",
+        "integrated_lufs",
+        "integrated_lkfs",
+        "integrated_relative_lu",
+        "momentary_relative_lu",
+        "short_term_relative_lu",
+        "momentary_max_lufs",
+        "momentary_min_lufs",
+        "momentary_min_above_gate_lufs",
+        "short_term_max_lufs",
+        "short_term_min_lufs",
+        "short_term_min_above_gate_lufs",
+        "ungated_lufs",
+        "relative_gate_lufs",
+        "lra_lu",
+        "rolling_10s_lufs",
+        "rolling_30s_lufs",
+        "sample_peak_dbfs",
+        "true_peak_dbtp",
+        "true_peak_headroom_db",
+        "sample_peak_headroom_db",
+        "inter_sample_overshoot_db",
+        "plr_db",
+        "psr_db",
+        "loudness_crest_db",
+        "target_delta_lu",
+        "true_peak_over_0_count",
+        "true_peak_over_minus1_count",
+        "true_peak_over_minus2_count",
+    ):
+        block[key] = None
+    block["history_momentary_lufs"] = []
+    block["momentary_histogram"] = []
+    block["short_term_histogram"] = []
+    block["alignment_status"] = None
+    criterion = block.get("standard_criterion")
+    if isinstance(criterion, dict):
+        block["standard_criterion"] = {**criterion, "applies": False, "status": None}
+    for key, unit in (("sample_peak_per_channel_dbfs", "dbfs"), ("true_peak_per_channel_dbtp", "dbtp")):
+        rows = block.get(key)
+        if isinstance(rows, list):
+            block[key] = [{**row, unit: None} for row in rows]
 
 
 def _waiting(capture) -> dict:

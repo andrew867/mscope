@@ -84,7 +84,7 @@ The main screen adds one line when loudness is enabled: momentary, short-term, a
 
 `O` opens an extra page with the alignment, the meter reference, the display range, excursion counts, a bar, and a short history. `L` clears integrated loudness, maximum M, maximum S, LRA, peaks, excursion counts, and the session history. Capture keeps running. `R` still clears only the programme memory. `P` cycles ITU, EBU, ATSC, and NAB and adopts that profile's defaults, unless the alignment was set explicitly at startup. An explicit alignment stays, and the standards criterion stays off. `9` toggles the EBU +9 and EBU +18 display ranges. None of those keys restarts the BS.1770 filters except `L`.
 
-A silent 3 s display window sends momentary and short-term toward -inf. Integrated loudness is not cleared by that pause.
+When that same 3 s window is silent, the live loudness numbers clear with the rest of the screen: momentary, short-term, integrated, LRA, peaks, and the delta show -inf. The session measurement is not reset, so the numbers return with the next programme. `L` is what clears the stored measurement.
 
 ## File and batch
 
