@@ -410,6 +410,7 @@ def test_live_line_keeps_version_1_and_adds_the_session_score():
             "pahf_v2_tail_loss_db": 0.62,
             "mono_hf_delta_db": -0.48,
             "mono_hf_delta_window_p10_db": -0.71,
+            "mono_hf_delta_window_valid_count": 4,
             "mono_retention_above_6k_pct": 87.9,
         },
         "fold_detail": True,
@@ -417,7 +418,7 @@ def test_live_line_keeps_version_1_and_adds_the_session_score():
     wide = render_text(state, width=120)
     assert "PAHF NOW 0.00" in wide
     assert "HF-Core +0.03 dB" in wide
-    assert "PAHF2 0.62" in wide
+    assert "PAHF2 0.62 PROVISIONAL  n=4" in wide
     assert "PAHF2 INT" not in wide
     assert "STATIC 0.54" in wide
     assert "DYN 0.08" in wide
@@ -427,6 +428,14 @@ def test_live_line_keeps_version_1_and_adds_the_session_score():
     assert "A 0.54" in wide
     assert "D 0.08" in wide
     assert "p10 -0.71 dB" in wide
+    assert "n=4" in wide
+    settled = {
+        **state,
+        "mono_fold_programme": {**state["mono_fold_programme"], "mono_hf_delta_window_valid_count": 30},
+    }
+    settled_text = render_text(settled, width=120)
+    assert "PAHF2 0.62  n=30" in settled_text
+    assert "PROVISIONAL" not in settled_text
     hidden = dict(state)
     hidden["fold_detail"] = False
     quiet = render_text(hidden, width=120)

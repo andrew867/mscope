@@ -20,6 +20,9 @@ from mscope.ui.tables import band_table
 FLAG_ROWS = 4
 # The low-frequency line is reserved on wide terminals and absent on narrow ones.
 LF_LINE_MIN_WIDTH = 100
+# A p10 from fewer windows is a real score, but it is mostly the worst few
+# windows. The live line says so until this many valid 3 s hops exist.
+PAHF2_PROVISIONAL_WINDOWS = 30
 
 
 def display_from_report(report: dict, *, header: str, elapsed: float | None = None, status: str = "FILE") -> dict:
@@ -356,12 +359,25 @@ def _narrow_slope(value) -> str:
     return f"{text}/oct"
 
 
+def _pahf2_evidence(programme: dict) -> str:
+    """Valid-window count, and PROVISIONAL while that count cannot support a settled p10."""
+    count = programme.get("mono_hf_delta_window_valid_count")
+    if count is None:
+        return ""
+    count = int(count)
+    score = programme.get("pahf_v2")
+    provisional = ""
+    if isinstance(score, (int, float)) and math.isfinite(float(score)) and count < PAHF2_PROVISIONAL_WINDOWS:
+        provisional = " PROVISIONAL"
+    return f"{provisional}  n={count}"
+
+
 def _pahf2_line(window: dict, programme: dict) -> str:
     """Session v2 beside the HF delta. The full score includes the p10 tail, so it is not labeled INT."""
     retain = window.get("mono_retention_above_6k_pct")
     retain_text = "—" if retain is None else f"{float(retain):.0f}%"
     return (
-        f"PAHF2 {_pahf_text(programme.get('pahf_v2'))}  "
+        f"PAHF2 {_pahf_text(programme.get('pahf_v2'))}{_pahf2_evidence(programme)}  "
         f"STATIC {_pahf_text(programme.get('pahf_v2_static'))}  "
         f"DYN {_pahf_text(programme.get('pahf_v2_dynamic_excess_db'))}  "
         f"HFΔ NOW {_signed(window.get('mono_hf_delta_db'))} dB  "
@@ -384,6 +400,7 @@ def _pahf2_detail(programme: dict) -> str:
         f"HFΔ INT {_signed(programme.get('mono_hf_delta_db'))} dB  "
         f"p10 {_signed(programme.get('mono_hf_delta_window_p10_db'))} dB  "
         f"RET {retain_text}"
+        f"{_pahf2_evidence(programme)}"
     )
 
 
