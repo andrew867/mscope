@@ -60,10 +60,13 @@ class StreamingAnalyzer:
         self.sample_rate = int(sample_rate)
         self.channels_in = int(channels_in)
         self.channel_mode = "stereo"
-        # Live playback restarts the integrated fold and the loudness meter
-        # when a silence boundary opens the next track. A file stays one
-        # programme across its own gaps.
+        # Live playback restarts the running measurements when a silence
+        # boundary opens the next track. A file stays one programme across
+        # its own gaps. The session sample clock is separate and keeps running.
         self.follow_track_boundary = bool(follow_track_boundary)
+        self._session_samples = 0
+        self._track_restart: str | None = None
+        self._restart_announced = False
         self.energy = EnergyAccumulator(db_to_amplitude(config.silence_dbfs), config.clip_threshold)
         self.last_level_hop: dict = {}
         # The rolling live view passes track_levels=False. It reuses hop sums from
@@ -140,14 +143,41 @@ class StreamingAnalyzer:
         self._window_hf: list[float] = []
         self._window_hf_delta: list[float] = []
 
-    def _reset_track_spectrum(self) -> None:
-        """Drop the integrated fold and the live loudness meter at a track boundary."""
+    def _reset_track_measurements(self) -> None:
+        """Drop the running programme at a live track boundary.
+
+        The session sample clock stays. SCBI clears itself on the next active
+        hop so this does not disarm the boundary.
+        """
         self.welch.reset()
         if self.levels is not None:
             self.levels.reset()
         self._reset_window_stats()
         if self.loudness is not None:
             self.loudness.reset()
+        self.energy.reset()
+        if self.true_peak is not None:
+            self.true_peak.reset()
+        self._correlation.reset()
+        self._short_correlation.reset()
+        self._rms_short.reset()
+        self._rms_long.reset()
+        if self._timeline is not None:
+            self._timeline.reset()
+        self._timeline_cursor = 0
+
+    def consume_track_restart(self) -> str | None:
+        """Return how the live display should treat the block that just restarted a track.
+
+        ``flush`` is the first block after the boundary: close the previous
+        interval and drop the rolling window. ``discard`` is a later block
+        while the boundary stays armed: drop the partial interval so silence
+        does not become a stream of short records, and keep the window that
+        was already cleared. None means this block continues the same programme.
+        """
+        action = self._track_restart
+        self._track_restart = None
+        return action
 
     def _observe_window_hop(self, raw_left: np.ndarray, raw_right: np.ndarray, edges: dict) -> None:
         """Keep one level hop. Every 1 s after the first 3 s, score that window."""
@@ -273,12 +303,23 @@ class StreamingAnalyzer:
             raise RuntimeError("Analyzer is already finalized")
         if left.shape != right.shape:
             raise ValueError("Left and right must have the same number of samples")
-        if (
+        armed = (
             self.follow_track_boundary
             and self.temporal is not None
             and self.temporal._boundary_armed
-        ):
-            self._reset_track_spectrum()
+        )
+        if armed:
+            self._reset_track_measurements()
+            if not self._restart_announced:
+                self._track_restart = "flush"
+                self._restart_announced = True
+            else:
+                self._track_restart = "discard"
+        else:
+            self._restart_announced = False
+        count = int(left.shape[0])
+        if count:
+            self._session_samples += count
         self.energy.push(left, right)
         self.last_level_hop = {} if self.levels is None else self.levels.push(left, right)
         if self.levels is not None:
@@ -309,11 +350,11 @@ class StreamingAnalyzer:
 
     @property
     def analyzed_samples(self) -> int:
-        return self.energy.n
+        return self._session_samples
 
     @property
     def elapsed_seconds(self) -> float:
-        return self.energy.n / self.sample_rate
+        return self._session_samples / self.sample_rate
 
     def build_report(self, source: dict) -> dict:
         self._close()
@@ -402,7 +443,7 @@ class StreamingAnalyzer:
         source_out["sample_rate"] = self.sample_rate
         source_out["channels"] = self.channels_in
         source_out["analyzed_sample_count"] = self.energy.n
-        source_out["duration_seconds"] = self.elapsed_seconds
+        source_out["duration_seconds"] = self.energy.n / self.sample_rate
         source_out["channel_mode"] = self.channel_mode
         index = None
         if self.config.experimental_index:

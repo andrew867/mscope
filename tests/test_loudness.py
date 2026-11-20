@@ -473,6 +473,96 @@ def test_live_silence_restarts_loudness_and_a_short_pause_keeps_it():
     assert filed.loudness.measurement()["integrated_lufs"] < -15.0
 
 
+def test_live_boundary_restarts_levels_peaks_correlation_and_the_rolling_window():
+    from types import SimpleNamespace
+
+    from mscope.analysis.engine import StreamingAnalyzer
+    from mscope.analysis.realtime import ROLLING_SECONDS, _History, _snapshot
+    from mscope.dsp.energy import stereo_metrics
+    from mscope.dsp.levels import RollingLevelWindow
+    from mscope.ui.live import render_text
+
+    rate = RATE
+    config = AnalysisConfig(
+        fft_size=2048,
+        lufs=False,
+        true_peak=True,
+        include_timeline=True,
+        experimental_index=False,
+    )
+    display = config.with_updates(lufs=False, true_peak=False, include_timeline=False)
+    hop = int(round(0.1 * rate))
+    silence_hop = np.zeros(hop)
+    loud = _sine(1.2, 0.0)
+    quiet = _sine(1.2, -20.0)
+    quiet_right = np.zeros_like(quiet)
+
+    def run(follow: bool, gap_hops: int) -> StreamingAnalyzer:
+        engine = StreamingAnalyzer(config, rate, measure_loudness_true_peak=False, follow_track_boundary=follow)
+        engine.process(loud, loud.copy())
+        actions = []
+        for _ in range(gap_hops):
+            engine.process(silence_hop, silence_hop.copy())
+            actions.append(engine.consume_track_restart())
+        engine.process(quiet, quiet_right)
+        actions.append(engine.consume_track_restart())
+        engine.actions = actions
+        return engine
+
+    live = run(True, 22)
+    assert live.actions.count("flush") == 1
+    assert live.actions.count("discard") >= 1
+    fresh = StreamingAnalyzer(config, rate, measure_loudness_true_peak=False)
+    fresh.process(quiet, quiet_right)
+    assert live.energy.peak_l == pytest.approx(fresh.energy.peak_l, rel=0, abs=1e-9)
+    assert live.energy.peak_l < 0.2
+    assert live.energy.clip_count == 0
+    assert stereo_metrics(live.energy)["side_percent"] == pytest.approx(
+        stereo_metrics(fresh.energy)["side_percent"], abs=0.05
+    )
+    assert len(live._short_correlation.records) == len(fresh._short_correlation.records)
+    assert len(live._rms_short.records) == len(fresh._rms_short.records)
+    assert len(live._timeline.records) == len(fresh._timeline.records)
+    assert live.true_peak.dbtp() == pytest.approx(fresh.true_peak.dbtp(), abs=0.05)
+    assert live.analyzed_samples == loud.size + 22 * hop + quiet.size
+    assert live.elapsed_seconds == pytest.approx(live.analyzed_samples / rate, abs=1e-9)
+
+    history = _History(int(ROLLING_SECONDS * rate))
+    rolling = RollingLevelWindow(history.capacity)
+    shown = StreamingAnalyzer(config, rate, measure_loudness_true_peak=False, follow_track_boundary=True)
+    shown.process(loud, loud.copy())
+    history.append(loud, loud.copy())
+    rolling.add(shown.last_level_hop)
+    for _ in range(22):
+        shown.process(silence_hop, silence_hop.copy())
+        action = shown.consume_track_restart()
+        if action == "flush":
+            history.clear()
+            rolling.clear()
+        history.append(silence_hop, silence_hop.copy())
+        rolling.add(shown.last_level_hop)
+    shown.process(quiet, quiet_right)
+    assert shown.consume_track_restart() == "discard"
+    history.append(quiet, quiet_right.copy())
+    rolling.add(shown.last_level_hop)
+    capture = SimpleNamespace(sample_rate=rate, channels=2, kind="test", description="fixture")
+    ring = SimpleNamespace(stats=lambda: {"overruns": 0})
+    playing = _snapshot(history, capture, shown, display, int(0.4 * rate), ring, None, rolling)
+    assert playing["sample_peak_dbfs"] == pytest.approx(-20.0, abs=1.0)
+    assert playing["clip_count"] == 0
+    assert float(playing["side_percent"]) > 40.0
+    text = render_text(playing, width=120)
+    assert "PEAK -20" in text or "PEAK -19" in text
+    assert "PEAK 0.0" not in text
+
+    paused = run(True, 10)
+    assert paused.actions.count("flush") == 0
+    assert paused.energy.peak_l > 0.9
+    filed = run(False, 22)
+    assert filed.actions.count("flush") == 0
+    assert filed.energy.peak_l > 0.9
+
+
 def test_step_buffers_stay_bounded_and_the_numbers_still_match():
     meter = LoudnessMeter(RATE, measure_true_peak=False)
     tone = _sine(4.0, -23.0)

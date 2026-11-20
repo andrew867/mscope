@@ -302,6 +302,11 @@ class RollingLevelWindow:
         self.frames = 0
         self._hops: deque[tuple[int, dict]] = deque()
 
+    def clear(self) -> None:
+        """Drop every hop. The next track must not inherit the previous window."""
+        self._hops.clear()
+        self.frames = 0
+
     def add(self, hop: dict[tuple[float, float], dict]) -> None:
         if not hop:
             return

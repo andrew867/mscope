@@ -29,6 +29,13 @@ class TruePeakTracker:
         self._tail_r = np.zeros(0, dtype=np.float64)
         self._started = False
 
+    def reset(self) -> None:
+        """Drop the running peak. The next push starts a new programme."""
+        self.peak = 0.0
+        self._tail_l = np.zeros(0, dtype=np.float64)
+        self._tail_r = np.zeros(0, dtype=np.float64)
+        self._started = False
+
     def push(self, left: np.ndarray, right: np.ndarray) -> None:
         if left.size == 0:
             return

@@ -232,6 +232,16 @@ def _worker_loop(capture, analyzer, ring, display_config, stop, state, lock, jso
                     analyzer.loudness_setup = toggle_display_range(analyzer.loudness_setup)
                 loudness_page = bool(state.get("loudness_page"))
             analyzer.process(left, right)
+            restart = analyzer.consume_track_restart()
+            if restart == "flush":
+                history.clear()
+                rolling_levels.clear()
+                if meter is not None and live_log is not None:
+                    last = meter.flush()
+                    if last is not None:
+                        _offer_interval(live_log, last, analyzer, ring)
+            elif restart == "discard" and meter is not None:
+                meter.discard()
             rolling_levels.add(analyzer.last_level_hop)
             history.append(left, right)
             now = time.monotonic()
@@ -428,10 +438,9 @@ def _snapshot(
         "gap_attack_slowdown": current.get("gap_attack_slowdown"),
         "attack_tau_effective": current.get("attack_tau_effective"),
     }
-    # A short pause keeps the programme memory and the loudness session.
-    # Once the rolling window is below the silence floor, the live line
-    # clears. Two seconds of digital silence restarts live loudness with the
-    # next block, so the previous programme does not return.
+    # A short pause keeps the programme. Once the rolling window is below
+    # the silence floor, the live line clears. Two seconds of digital silence
+    # restarts the live measurements, so the previous programme does not return.
     window_silent = (report.get("analysis") or {}).get("stereo_rms_dbfs") is None
     if window_silent:
         _clear_programme_readout(model)
@@ -761,6 +770,13 @@ class _History:
             self.right[:remain] = right[first:]
         self.pos = (self.pos + count) % self.capacity
         self.count = min(self.capacity, self.count + count)
+
+    def clear(self) -> None:
+        """Drop the rolling window so the next track is not mixed with the previous one."""
+        self.left.fill(0.0)
+        self.right.fill(0.0)
+        self.count = 0
+        self.pos = 0
 
     def last(self, count: int) -> tuple[np.ndarray, np.ndarray]:
         count = min(int(count), self.count)

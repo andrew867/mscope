@@ -52,6 +52,14 @@ class BlockSeries:
         self.records: list[dict] = []
         self.samples_consumed = 0
 
+    def reset(self) -> None:
+        """Drop queued audio and finished windows. The next push starts clean."""
+        self._parts_l.clear()
+        self._parts_r.clear()
+        self._pending = 0
+        self.records.clear()
+        self.samples_consumed = 0
+
     def push(self, left: np.ndarray, right: np.ndarray, measure: Callable[[np.ndarray, np.ndarray, float], dict]) -> None:
         if left.size == 0:
             return

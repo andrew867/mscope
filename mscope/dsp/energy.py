@@ -40,6 +40,25 @@ class EnergyAccumulator:
         self.clip_count = 0
         self.silence_count = 0
 
+    def reset(self) -> None:
+        """Drop the running measurement. The next push starts a new programme."""
+        self.n = 0
+        self.sum_l = 0.0
+        self.sum_r = 0.0
+        self.sum_sq_l = 0.0
+        self.sum_sq_r = 0.0
+        self.sum_sq_m = 0.0
+        self.sum_sq_s = 0.0
+        self.sum_sq_sum = 0.0
+        self.sum_sq_diff = 0.0
+        self.sum_lr = 0.0
+        self.peak_l = 0.0
+        self.peak_r = 0.0
+        self.peak_m = 0.0
+        self.peak_s = 0.0
+        self.clip_count = 0
+        self.silence_count = 0
+
     def push(self, left: np.ndarray, right: np.ndarray) -> None:
         if left.shape != right.shape:
             raise ValueError("Left and right blocks must have the same length")

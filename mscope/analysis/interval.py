@@ -60,6 +60,11 @@ class IntervalMeter:
             return None
         return self._emit()
 
+    def discard(self) -> None:
+        """Drop a partial interval without logging it. Used when a new track starts."""
+        self._pending = 0
+        self._reset()
+
     def _emit(self) -> dict:
         frames = self._pending
         metrics = stereo_metrics(self._energy)
