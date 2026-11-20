@@ -11,13 +11,18 @@ From PowerShell, in the checkout:
 ```powershell
 cd C:\src\mscope
 .\install.cmd
-.\mscope.cmd version
-.\mscope.cmd devices
-.\mscope.cmd loopback
-.\mscope.cmd file "C:\Music\song.flac"
 ```
 
-`install.cmd` creates `.venv` with the `py -3` launcher and installs MScope into it. `mscope.cmd` runs that interpreter with UTF-8 turned on, which is what the dashboard needs in PowerShell. WASAPI loopback is installed with the package on Windows. `mscope live` reads an input device. `mscope loopback` reads what the default output is playing.
+Open a new PowerShell window. `mscope` then runs from any directory:
+
+```powershell
+mscope version
+mscope devices
+mscope loopback
+mscope file "C:\Music\song.flac"
+```
+
+`install.cmd` creates `.venv` with the `py -3` launcher and installs MScope into it. It writes `%USERPROFILE%\.local\bin\mscope.cmd` and adds that folder to the user PATH. The command uses this checkout's interpreter with UTF-8 turned on, which is what the dashboard needs in PowerShell. The virtualenv's `Scripts` folder is not added to PATH. `.\mscope.cmd` in the checkout still runs it before the new window is open. WASAPI loopback is installed with the package on Windows. `mscope live` reads an input device. `mscope loopback` reads what the default output is playing.
 
 WAV, FLAC, AIFF, and OGG go through libsndfile. AAC and M4A need `ffmpeg` and `ffprobe` on `PATH`:
 
@@ -75,7 +80,7 @@ The summary counts are `physical_files`, `successfully_read`, `exact_unique_audi
 Reports and `mscope-summary.json` go to `--report-dir`. When that option is omitted they go to a folder named `mscope` next to the status file. Point `--report-dir` at a local disk when the source is a network drive:
 
 ```powershell
-.\mscope.cmd batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
+mscope batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
 ```
 
 That writes `T:\downloads\complete\Music\Audio\mscope.status.json` on the share and the JSON reports under `C:\src\mscope-data`. Without `--report-dir`, the reports are in `T:\downloads\complete\Music\Audio\mscope`.

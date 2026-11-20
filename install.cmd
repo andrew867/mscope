@@ -1,4 +1,5 @@
 @echo off
+rem Create .venv in this checkout, install MScope, and put mscope on the user PATH.
 setlocal
 cd /d "%~dp0"
 where py >nul 2>&1
@@ -12,9 +13,9 @@ if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 ".venv\Scripts\python.exe" -m pip install -e ".[dev]"
 if errorlevel 1 exit /b 1
+".venv\Scripts\python.exe" -m mscope.install_command
+if errorlevel 1 exit /b 1
 echo.
-echo Installed. From PowerShell:
+echo In this folder, before that new window is open:
 echo   .\mscope.cmd version
-echo   .\mscope.cmd devices
-echo   .\mscope.cmd loopback
 exit /b 0
