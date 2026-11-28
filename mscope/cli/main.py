@@ -143,11 +143,11 @@ def build_parser() -> argparse.ArgumentParser:
     devices.add_argument("--plain", action="store_true")
     devices.set_defaults(func=cmd_devices)
 
-    live = sub.add_parser("live", parents=[shared], help="Analyze a realtime input", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope live --device 3\n  mscope live --device 3 --samplerate 48000 --blocksize 1024 --duration 30 --report live.json\n  mscope live --jsonl live.jsonl --plain\n  mscope live --device 3 --log-dir C:\\src\\mscope-live --label \"desk input\"\n")
+    live = sub.add_parser("live", parents=[shared], help="Analyze a realtime input", formatter_class=argparse.RawDescriptionHelpFormatter, epilog="Examples:\n  mscope live --device 3\n  mscope live --device 3 --samplerate 48000 --blocksize 1024 --duration 30 --report live.json\n  mscope live --jsonl live.jsonl --plain\n  mscope live --device 3 --log-dir D:\\mscope-live --label \"desk input\"\n")
     _capture_args(live)
     live.set_defaults(func=cmd_live)
 
-    loopback = sub.add_parser("loopback", parents=[shared], help="Analyze Windows WASAPI loopback", formatter_class=argparse.RawDescriptionHelpFormatter, epilog='Examples:\n  mscope loopback\n  mscope loopback --device "Speakers"\n  mscope loopback --default --duration 15 --report loop.json\n  mscope loopback --log-dir C:\\src\\mscope-live --log-interval 1 --label "SXM Classic Vinyl"\n')
+    loopback = sub.add_parser("loopback", parents=[shared], help="Analyze Windows WASAPI loopback", formatter_class=argparse.RawDescriptionHelpFormatter, epilog='Examples:\n  mscope loopback\n  mscope loopback --device "Speakers"\n  mscope loopback --default --duration 15 --report loop.json\n  mscope loopback --log-dir D:\\mscope-live --log-interval 1 --label "radio feed"\n')
     loopback.add_argument("--device", default=None, help="Loopback device name or index")
     loopback.add_argument("--default", action="store_true", help="Use the default output's loopback device")
     _capture_runtime_args(loopback)
@@ -168,8 +168,8 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            '  mscope batch "T:\\downloads\\complete\\Music\\Audio"\n'
-            '  mscope batch "T:\\downloads\\complete\\Music\\Audio" --report-dir "C:\\src\\mscope-data"\n'
+            '  mscope batch "D:\\Music\\Library"\n'
+            '  mscope batch "\\\\server\\music\\library" --report-dir "D:\\mscope-data"\n'
             '  mscope batch "D:\\Music\\Test Set" --workers 4 --no-recursive\n'
             "  mscope batch ./music --overwrite\n"
             "  mscope batch ./music --dry-run\n"
@@ -271,7 +271,7 @@ def _capture_runtime_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--jsonl", default=None, help="Append one timeline JSON object per window")
     parser.add_argument("--log-dir", default=None, help="Write a live session folder with metrics.jsonl. Off unless set.")
     parser.add_argument("--log-interval", type=float, default=None, help="Seconds per telemetry record when --log-dir is set (default: 1)")
-    parser.add_argument("--label", default=None, help="Free-form name stored in the live session, for example \"SXM Classic Vinyl\"")
+    parser.add_argument("--label", default=None, help="Free-form name stored in the live session, for example \"radio feed\"")
     parser.add_argument("--plain", action="store_true")
     parser.add_argument("--pretty", action="store_true")
     parser.add_argument("--refresh", type=float, default=8.0, help="Visual updates per second, clamped to 4-10")
@@ -744,14 +744,14 @@ def _logging_options(args: argparse.Namespace) -> tuple[dict, int]:
     if not log_dir:
         if interval is not None or label:
             print("Error: --log-dir is required with --log-interval or --label.", file=sys.stderr)
-            print('  mscope loopback --log-dir C:\\src\\mscope-live --label "SXM Classic Vinyl"', file=sys.stderr)
+            print('  mscope loopback --log-dir D:\\mscope-live --label "radio feed"', file=sys.stderr)
             return {}, 2
         return {}, 0
     if interval is None:
         interval = 1.0
     if interval <= 0:
         print("Error: --log-interval must be positive.", file=sys.stderr)
-        print("  mscope loopback --log-dir C:\\src\\mscope-live --log-interval 1", file=sys.stderr)
+        print("  mscope loopback --log-dir D:\\mscope-live --log-interval 1", file=sys.stderr)
         return {}, 2
     return {"log_dir": log_dir, "log_interval": interval, "label": label}, 0
 

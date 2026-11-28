@@ -48,12 +48,12 @@ def test_log_dir_is_required_for_a_label():
     from tests.test_cli import run
 
     assert "--log-dir" in run("loopback", "--help").stdout
-    assert main(["loopback", "--label", "SXM Classic Vinyl"]) == 2
+    assert main(["loopback", "--label", "radio feed"]) == 2
     assert main(["live", "--log-dir", "logs", "--log-interval", "0"]) == 2
 
 
 def test_label_slug_is_a_filename():
-    assert session_slug("SXM Classic Vinyl") == "sxm-classic-vinyl"
+    assert session_slug("radio feed") == "radio-feed"
     assert session_slug("  ") == "session"
 
 

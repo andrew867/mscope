@@ -4,6 +4,32 @@ version = "0.1.0"
 description = "Stereo translation and Mid/Side analyzer for files, folders, and realtime capture."
 readme = "README.md"
 requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [
+    { name = "Andrew Green", email = "me@andrewgreen.ca" },
+]
+keywords = [
+    "audio",
+    "mid-side",
+    "stereo",
+    "loudness",
+    "bs1770",
+    "analysis",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
 dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
@@ -17,6 +43,11 @@ dependencies = [
 [project.optional-dependencies]
 winloopback = ["PyAudioWPatch>=0.2.12.7"]
 dev = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/andrew867/mscope"
+Repository = "https://github.com/andrew867/mscope"
+Issues = "https://github.com/andrew867/mscope/issues"
 
 [project.scripts]
 mscope = "mscope.cli.main:main"

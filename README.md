@@ -4,12 +4,14 @@ MScope is a local stereo translation and Mid/Side analyzer. It measures how much
 
 It is an analyzer only. It does not modify source audio, normalize it, or recommend mastering moves.
 
+> **Alpha.** This is an early public pre-release (`v0.1.0-alpha.1`). APIs, report fields, and experimental indexes can still change. Windows and Linux are the supported platforms. macOS may work for file and batch analysis, but there is no installer path and loopback capture is Windows-only. SCBI, PAHF, MTI, and related indexes are experimental and are not standardized audio metrics. The loudness meter follows ITU-R BS.1770-5 arithmetic; a number near a published target does not certify compliance. Licensed under Apache-2.0.
+
 ## Install on Windows
 
 From PowerShell, in the checkout:
 
 ```powershell
-cd C:\src\mscope
+cd path\to\mscope
 .\install.cmd
 ```
 
@@ -42,7 +44,7 @@ mscope version
 mscope batch "/path/to/audio" --report-dir .
 ```
 
-`install.sh` creates `.venv`, installs MScope into it, and puts a `mscope` command in `~/.local/bin` so it runs from any directory. Open a new terminal if the current one does not see it yet. `./install.sh --system` also installs that command in `/usr/local/bin` for every account. `./mscope.sh` still runs the checkout in place. Loopback stays Windows-only; use `mscope live` for an input device.
+`install.sh` creates `.venv`, installs MScope into it, and puts a `mscope` command in `~/.local/bin` so it runs from any directory. Open a new terminal if the current one does not see it yet. `./install.sh --system` also installs that command in `/usr/local/bin` for every account. `./mscope.sh` still runs the checkout in place. Loopback stays Windows-only; use `mscope live` for an input device. There is no macOS installer yet; file and batch analysis may work if the Python dependencies install cleanly.
 
 WAV, FLAC, AIFF, and OGG go through libsndfile. AAC and M4A need `ffmpeg` and `ffprobe` on `PATH`. Chromaprint links need `libchromaprint`. The installer prints the package names when either one is missing. Exact PCM hashes still run without Chromaprint.
 
@@ -58,7 +60,7 @@ mscope file "song.flac"
 mscope file "song.flac" --timeline --json song.analysis.json
 mscope loudness file "song.flac" --profile ebu --json result.json
 mscope loudness batch "D:\Music\Test Set" --profile itu --workers auto
-mscope batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
+mscope batch "D:\Music\Library" --report-dir "D:\mscope-data"
 mscope compare track-a.json track-b.json
 ```
 
@@ -80,10 +82,10 @@ The summary counts are `physical_files`, `successfully_read`, `exact_unique_audi
 Reports and `mscope-summary.json` go to `--report-dir`. When that option is omitted they go to a folder named `mscope` next to the status file. Point `--report-dir` at a local disk when the source is a network drive:
 
 ```powershell
-mscope batch "T:\downloads\complete\Music\Audio" --report-dir "C:\src\mscope-data"
+mscope batch "\\server\music\library" --report-dir "D:\mscope-data"
 ```
 
-That writes `T:\downloads\complete\Music\Audio\mscope.status.json` on the share and the JSON reports under `C:\src\mscope-data`. Without `--report-dir`, the reports are in `T:\downloads\complete\Music\Audio\mscope`.
+That writes `\\server\music\library\mscope.status.json` on the share and the JSON reports under `D:\mscope-data`. Without `--report-dir`, the reports are in `\\server\music\library\mscope`.
 
 ## What the numbers mean
 
@@ -329,7 +331,7 @@ The band table adds stereo RMS, stereo peak, and mono energy delta when the term
 Disk logging is off unless you ask for it. `--log-dir` starts one session folder. `--log-interval` defaults to 1 second. `--label` is free-form text for the session and is not a station lookup.
 
 ```text
-mscope loopback --log-dir C:\src\mscope-live --log-interval 1 --label "SXM Classic Vinyl"
+mscope loopback --log-dir D:\mscope-live --log-interval 1 --label "radio feed"
 mscope live --device 3 --log-dir ~/mscope-live --label "desk input"
 ```
 
@@ -342,7 +344,7 @@ A metrics line has this shape. Extra band fields from the file report are includ
 Each session looks like this:
 
 ```text
-mscope-live/20261117T221327Z-sxm-classic-vinyl/
+mscope-live/20261117T221327Z-radio-feed/
   session.json
   metrics.jsonl
 ```
@@ -375,3 +377,7 @@ mscope/
 ```
 
 Capture, decoding, DSP, reports, and the terminal stay separate so a native WASAPI backend can replace PyAudioWPatch without touching the measurements.
+
+## License
+
+Copyright 2026 Andrew Green. Licensed under the Apache License, Version 2.0. See `LICENSE` and `NOTICE`.
